@@ -1013,6 +1013,26 @@ class RoomsControllerStoryAndCreditsTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "the navigator receives a direct credits transition even without a broadcast subscription" do
+    @room.update!(status: RoomStatus::FinalResults)
+    @player.update!(role: User::NAVIGATOR)
+    resume_session_as(@room.code, @player.name)
+
+    post room_credits_path(@room), as: :turbo_stream
+
+    assert_response :success
+    assert_select "turbo-stream[action='navigate'][target=?]", room_game_credits_path(@room)
+  end
+
+  test "the creator stays on the live host screen when opening credits" do
+    @room.update!(status: RoomStatus::FinalResults)
+
+    post room_credits_path(@room), as: :turbo_stream
+
+    assert_response :success
+    assert_select "turbo-stream[action='navigate']", count: 0
+  end
+
   test "story action renders for creator during FinalResults" do
     @room.update!(status: RoomStatus::FinalResults)
 
