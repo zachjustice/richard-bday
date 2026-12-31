@@ -52,19 +52,12 @@ module StoriesHelper
   end
 
   def render_plaintext(text, blank_id_map)
-    replacement_regex = /\{\d+\}/
-    text.gsub(replacement_regex) do |match|
-      answer_text, _ = blank_id_map[match]
-      answer_text
-    end
+    fill_story_blanks(text, blank_id_map) { |answer_text| answer_text }
   end
 
   def render_story_with_tooltips(text, blank_id_map)
-    replacement_regex = /\{\d+\}/
-    text.gsub(replacement_regex) do |match|
-      answer_text, game_prompt_id = blank_id_map[match]
-
-    tag.span(
+    fill_story_blanks(text, blank_id_map) do |answer_text, game_prompt_id|
+      tag.span(
         answer_text,
         class: "game-prompt-answer",
         data: {
@@ -78,10 +71,21 @@ module StoriesHelper
   end
 
   def render_story_with_bold_underline(text, blank_id_map)
-    replacement_regex = /\{\d+\}/
-    text.gsub(replacement_regex) do |match|
-      answer_text, _ = blank_id_map[match]
+    fill_story_blanks(text, blank_id_map) do |answer_text|
       tag.strong(tag.u(answer_text), style: "font-weight: 700; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 2px;")
+    end
+  end
+
+  private
+
+  def fill_story_blanks(text, blank_id_map)
+    text.gsub(/\{\d+\}/) do |placeholder|
+      answer, prompt_id = blank_id_map[placeholder]
+      # Keep the template's period outside the highlighted answer.
+      if Regexp.last_match.post_match.match?(/\A\.(?!\.)/)
+        answer = answer&.sub(/\.\s*\z/, "")
+      end
+      yield answer, prompt_id
     end
   end
 end
