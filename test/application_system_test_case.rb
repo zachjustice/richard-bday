@@ -6,6 +6,7 @@ class ApplicationSystemTestCase < ActionDispatch::SystemTestCase
 
   driven_by :cuprite, screen_size: [ 1400, 1400 ], options: {
     headless: true,
+    process_timeout: ENV["CI"].present? ? 60 : 10,
     browser_options: ENV["CI"].present? ? {
       "no-sandbox" => nil,
       "disable-dev-shm-usage" => nil
