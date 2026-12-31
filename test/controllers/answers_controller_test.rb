@@ -80,9 +80,9 @@ class AnswersControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to controller: "game_prompts", action: "waiting", id: @game_prompt.id
   end
 
-  # Critical Path 3: Redirect to voting when all users have answered
+  # Critical Path 3: Last submission while the phase change job is queued
 
-  test "create should redirect to voting when all users in room have answered" do
+  test "last player stays on the submitted screen until the room advances" do
     # Create another user in the same room
     user2 = User.create!(name: "TestUser2", room_id: @room.id)
 
@@ -100,8 +100,14 @@ class AnswersControllerTest < ActionDispatch::IntegrationTest
       prompt_id: @game_prompt.id
     }
 
-    # Should redirect to voting since all users have answered
-    assert_redirected_to controller: "game_prompts", action: "voting", id: @game_prompt.id
+    assert_redirected_to game_prompt_waiting_path(@game_prompt)
+    follow_redirect!
+    assert_response :success
+    assert_select "h2", "Answer submitted"
+
+    @room.update!(status: RoomStatus::Voting)
+    get game_prompt_waiting_path(@game_prompt)
+    assert_redirected_to game_prompt_voting_path(@game_prompt)
   end
 
   # Critical Path 4: Authentication

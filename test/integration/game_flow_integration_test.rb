@@ -57,8 +57,7 @@ class GameFlowIntegrationTest < ActionDispatch::IntegrationTest
     resume_session_as(@room.code, @player2.name)
 
     post answer_path, params: { text: "dragon", prompt_id: first_prompt.id }
-    # Redirects to voting (all answers in), but room status hasn't changed yet
-    assert_redirected_to "/game_prompts/#{first_prompt.id}/voting"
+    assert_redirected_to game_prompt_waiting_path(first_prompt)
 
     answer2 = Answer.find_by(user: @player2, game_prompt: first_prompt)
     assert_equal "dragon", answer2.text
