@@ -1,13 +1,13 @@
 <%= turbo_stream_from "rooms:#{room.id}:votes" %>
 
-<div class="flex-1 flex flex-col justify-start min-h-0">
+<div data-controller="user-list" class="flex-1 flex flex-col justify-start min-h-0">
   <div class="card-status-header-indigo">
     <% unless room.current_game.dev_seeded? %>
       <%= render "shared/countdown_timer", duration: room.current_game.next_game_phase_time - Time.now - GameConstants::COUNTDOWN_FORGIVENESS_SECONDS, auto_start: true %>
     <% end %>
     <h1 class="text-4xl font-bold text-ink mb-3 leading-tight">Vote for the best answer on your device!</h1>
     <div class="sr-only" aria-live="polite" aria-atomic="true" id="votes-status">
-      <%= users.count(&:voted?) %> of <%= users.count %> players have voted
+      <span data-user-list-target="count"><%= users.count(&:voted?) %></span> of <%= users.count %> players have voted
     </div>
   </div>
 
@@ -15,7 +15,7 @@
     <h3 class="text-xl font-bold text-ink mb-4 flex items-center gap-2">Votes</h3>
     <div class="flex flex-col flex-1 min-h-0 overflow-y-auto scroll-fade-indicators">
       <% sorted_users = users.sort_by { |u| [u.voted? ? 1 : 0, u.created_at] } %>
-      <ul id="users-with-status-list" data-controller="user-list" class="list-none p-0 m-0 gap-3 grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))]">
+      <ul id="users-with-status-list" data-user-list-target="list" class="list-none p-0 m-0 gap-3 grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))]">
         <% sorted_users.each do |user| %>
           <%= render "rooms/partials/user_with_status_item", user: user, completed: user.voted?, color: "indigo" %>
         <% end %>

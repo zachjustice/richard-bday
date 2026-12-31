@@ -89,6 +89,10 @@ class GameFlowTest < ApplicationSystemTestCase
         wait_for_turbo_cable_connection
       end
 
+      using_session(:host) do
+        assert_selector "#answers-status", text: "1 of 2 players have answered", visible: :all
+      end
+
       # Step 6: Player2 receives Turbo navigation, submits answer
       # When all players answer, AnswerSubmittedJob triggers move_to_voting broadcast
       using_session(:player2) do
@@ -115,6 +119,10 @@ class GameFlowTest < ApplicationSystemTestCase
         click_button "Submit Vote"
         # Wait for cable connection on waiting page before Player2 triggers move_to_results
         wait_for_turbo_cable_connection
+      end
+
+      using_session(:host) do
+        assert_selector "#votes-status", text: "1 of 2 players have voted", visible: :all
       end
 
       # Step 9: Player2 auto-navigated to voting, submits vote
@@ -192,7 +200,8 @@ class GameFlowTest < ApplicationSystemTestCase
         assert_text "Round Complete!", wait: 15
         click_button "Story Time"
         # After the last prompt, room transitions to FinalResults
-        assert_text "Game Complete!", wait: 15
+        assert_text @story.title, wait: 15
+        wait_for_turbo_cable_connection
       end
 
       # Step 17: Host sees the final story
@@ -201,13 +210,24 @@ class GameFlowTest < ApplicationSystemTestCase
         assert_text @story.title, wait: 15
       end
 
-      # Step 18: Navigator ends the game
+      # Step 18: Navigator opens the credits for everyone
+      using_session(:player1) do
+        click_button "View Credits"
+        assert_text "GAME OVER!", wait: 15
+        wait_for_turbo_cable_connection
+      end
+
+      using_session(:host) do
+        assert_text "GAME OVER!", wait: 15
+      end
+
+      # Step 19: Navigator ends the game
       using_session(:player1) do
         click_button "Start New Game"
         assert_text "Between Games", wait: 15
       end
 
-      # Step 19: Host sees waiting room again
+      # Step 20: Host sees waiting room again
       using_session(:host) do
         assert_text "C'MON, GET IN HERE!", wait: 15
       end
