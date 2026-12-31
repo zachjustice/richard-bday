@@ -1,6 +1,6 @@
 <%= turbo_stream_from "rooms:#{room.id}:answers" %>
 
-<div class="flex-1 flex flex-col justify-start min-h-0">
+<div data-controller="user-list" class="flex-1 flex flex-col justify-start min-h-0">
   <div class="card-status-header-blue">
     <% unless room.current_game.dev_seeded? %>
       <%= render "shared/countdown_timer", duration: room.current_game.next_game_phase_time - Time.now - GameConstants::COUNTDOWN_FORGIVENESS_SECONDS, auto_start: true %>
@@ -8,7 +8,7 @@
     <h1 class="text-4xl font-bold text-ink mb-3 leading-tight">Answer the prompt on your device</h1>
     <p class="text-ink/60 italic m-0">Everyone answers the same prompt</p>
     <div class="sr-only" aria-live="polite" aria-atomic="true" id="answers-status">
-      <%= users.count(&:answered?) %> of <%= users.count %> players have answered
+      <span data-user-list-target="count"><%= users.count(&:answered?) %></span> of <%= users.count %> players have answered
     </div>
   </div>
 
@@ -16,7 +16,7 @@
     <h3 class="text-xl font-bold text-ink mb-4 flex items-center gap-2">Answers</h3>
     <div class="flex flex-col flex-1 min-h-0 overflow-y-auto scroll-fade-indicators">
       <% sorted_users = users.sort_by { |u| [u.answered? ? 1 : 0, u.created_at] } %>
-      <ul id="users-with-status-list" data-controller="user-list" class="list-none p-0 m-0 gap-3 grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))]">
+      <ul id="users-with-status-list" data-user-list-target="list" class="list-none p-0 m-0 gap-3 grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))]">
         <% sorted_users.each do |user| %>
           <%= render "rooms/partials/user_with_status_item", user: user, completed: user.answered?, color: "blue" %>
         <% end %>

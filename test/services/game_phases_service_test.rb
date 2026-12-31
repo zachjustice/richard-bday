@@ -50,6 +50,22 @@ class GamePhasesServiceTest < ActiveSupport::TestCase
     end
   end
 
+  test "move_to_voting publishes the voting deadline instead of the answering deadline" do
+    freeze_time do
+      @game.update!(next_game_phase_time: 3.minutes.from_now)
+      @room.update!(time_to_vote_seconds: 120)
+      service = GamePhasesService.new(@room)
+      published_deadline = nil
+      service.define_singleton_method(:update_room_status_view) do |_partial, data|
+        published_deadline = data.fetch(:room).current_game.next_game_phase_time
+      end
+
+      service.move_to_voting
+
+      assert_equal 2.minutes.from_now + GameConstants::COUNTDOWN_FORGIVENESS_SECONDS, published_deadline
+    end
+  end
+
   test "move_to_voting attempts to cancel answering timer job" do
     @game.update!(answering_timer_job_id: "test-answering-job-id")
 

@@ -1,5 +1,5 @@
 import { Controller } from "@hotwired/stimulus"
-import { timerPhase } from "lib/timer_phase"
+import { formatCountdown, timerPhase } from "lib/timer_phase"
 
 export default class extends Controller {
   static targets = ["display", "circle"]
@@ -76,9 +76,7 @@ export default class extends Controller {
   }
 
   updateDisplay() {
-    const minutes = Math.floor(this.timeRemaining / 60)
-    const seconds = Math.round(this.timeRemaining % 60)
-    this.displayTarget.textContent = `${minutes}:${seconds.toString().padStart(2, '0')}`
+    this.displayTarget.textContent = formatCountdown(this.timeRemaining)
   }
 
   updateCircle() {

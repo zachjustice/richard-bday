@@ -1,5 +1,5 @@
 import { assertEquals } from "https://deno.land/std/assert/mod.ts"
-import { timerPhase } from "../../app/javascript/lib/timer_phase.js"
+import { formatCountdown, timerPhase } from "../../app/javascript/lib/timer_phase.js"
 
 Deno.test("returns 'green' when more than 50% time remaining", () => {
   assertEquals(timerPhase(60, 60), "green")
@@ -43,4 +43,13 @@ Deno.test("handles zero duration (division by zero)", () => {
   assertEquals(timerPhase(10, 0), "green")
   // 0/0 = NaN, timeRemaining <= 0 check catches this first
   assertEquals(timerPhase(0, 0), "zero")
+})
+
+Deno.test("rounds the whole countdown before splitting minutes and seconds", () => {
+  assertEquals(formatCountdown(179.9), "3:00")
+  assertEquals(formatCountdown(179.4), "2:59")
+  assertEquals(formatCountdown(60), "1:00")
+  assertEquals(formatCountdown(59.5), "1:00")
+  assertEquals(formatCountdown(4.8), "0:05")
+  assertEquals(formatCountdown(-1), "0:00")
 })

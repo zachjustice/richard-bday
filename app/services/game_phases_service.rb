@@ -18,6 +18,8 @@ class GamePhasesService
 
     # Schedule deadline for voting
     next_game_phase_time = Time.now + @room.time_to_vote_seconds + GameConstants::COUNTDOWN_FORGIVENESS_SECONDS
+    job = VotingTimesUpJob.set(wait_until: next_game_phase_time).perform_later(@room, @room.current_game.current_game_prompt_id)
+    @room.current_game.update!(next_game_phase_time: next_game_phase_time, voting_timer_job_id: job.job_id)
     @room.update!(status: RoomStatus::Voting)
 
     status_data = RoomStatusService.new(@room).call
@@ -28,10 +30,6 @@ class GamePhasesService
       action: :navigate,
       target: "/game_prompts/#{@room.current_game.current_game_prompt.id}/voting",
     )
-
-    # Start timer for voting
-    job = VotingTimesUpJob.set(wait_until: next_game_phase_time).perform_later(@room, @room.current_game.current_game_prompt_id)
-    @room.current_game.update!(next_game_phase_time: next_game_phase_time, voting_timer_job_id: job.job_id)
   end
 
   def move_to_results

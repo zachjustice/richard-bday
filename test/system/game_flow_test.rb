@@ -89,6 +89,10 @@ class GameFlowTest < ApplicationSystemTestCase
         wait_for_turbo_cable_connection
       end
 
+      using_session(:host) do
+        assert_selector "#answers-status", text: "1 of 2 players have answered", visible: :all
+      end
+
       # Step 6: Player2 receives Turbo navigation, submits answer
       # When all players answer, AnswerSubmittedJob triggers move_to_voting broadcast
       using_session(:player2) do
@@ -115,6 +119,10 @@ class GameFlowTest < ApplicationSystemTestCase
         click_button "Submit Vote"
         # Wait for cable connection on waiting page before Player2 triggers move_to_results
         wait_for_turbo_cable_connection
+      end
+
+      using_session(:host) do
+        assert_selector "#votes-status", text: "1 of 2 players have voted", visible: :all
       end
 
       # Step 9: Player2 auto-navigated to voting, submits vote
