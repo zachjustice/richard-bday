@@ -200,7 +200,8 @@ class GameFlowTest < ApplicationSystemTestCase
         assert_text "Round Complete!", wait: 15
         click_button "Story Time"
         # After the last prompt, room transitions to FinalResults
-        assert_text "Game Complete!", wait: 15
+        assert_text @story.title, wait: 15
+        wait_for_turbo_cable_connection
       end
 
       # Step 17: Host sees the final story
@@ -209,13 +210,24 @@ class GameFlowTest < ApplicationSystemTestCase
         assert_text @story.title, wait: 15
       end
 
-      # Step 18: Navigator ends the game
+      # Step 18: Navigator opens the credits for everyone
+      using_session(:player1) do
+        click_button "View Credits"
+        assert_text "GAME OVER!", wait: 15
+        wait_for_turbo_cable_connection
+      end
+
+      using_session(:host) do
+        assert_text "GAME OVER!", wait: 15
+      end
+
+      # Step 19: Navigator ends the game
       using_session(:player1) do
         click_button "Start New Game"
         assert_text "Between Games", wait: 15
       end
 
-      # Step 19: Host sees waiting room again
+      # Step 20: Host sees waiting room again
       using_session(:host) do
         assert_text "C'MON, GET IN HERE!", wait: 15
       end
