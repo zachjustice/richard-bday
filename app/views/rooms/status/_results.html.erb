@@ -2,7 +2,7 @@
      data-controller="results-auto-advance"
      data-results-auto-advance-duration-value="15"
      data-results-auto-advance-seeded-value="<%= !!current_room.current_game&.dev_seeded? %>">
-  <div class="card-status-header-violet relative">
+  <div class="card-status-header-violet relative max-sm:[&>h1]:mr-10 max-sm:[&>h1]:text-2xl">
     <div class="absolute top-3 right-3">
       <button type="button"
               class="countdown-timer countdown-timer-sm group"
@@ -95,13 +95,13 @@
 
       <%# === 2ND / 3RD PLACE CARDS (side by side) === %>
       <% if second %>
-        <div class="flex gap-3">
+        <div class="flex flex-col sm:flex-row gap-3">
           <%# 2nd Place %>
           <div class="flex-1 min-w-0 flex flex-col animate-slide-up rounded-xl border-2 border-ink p-3 bg-accent-blue/20"
                style="animation-delay: 0.4s; box-shadow: 4px 4px 0px var(--color-ink);">
             <div class="flex items-center gap-2 mb-2">
               <span class="text-4xl animate-bouncy" style="animation-delay: 0.6s;">🥈</span>
-              <div class="flex items-center gap-1.5">
+              <div class="flex min-w-0 items-center gap-1.5">
                 <span class="text-xl"><%= second.user.avatar %></span>
                 <p class="font-bold text-ink text-base m-0 truncate"><%= second.user.name %></p>
               </div>
@@ -138,7 +138,7 @@
                  style="animation-delay: 0.5s; box-shadow: 4px 4px 0px var(--color-ink);">
               <div class="flex items-center gap-2 mb-2">
                 <span class="text-4xl animate-bouncy" style="animation-delay: 0.7s;">🥉</span>
-                <div class="flex items-center gap-1.5">
+                <div class="flex min-w-0 items-center gap-1.5">
                   <span class="text-xl"><%= third.user.avatar %></span>
                   <p class="font-bold text-ink text-base m-0 truncate"><%= third.user.name %></p>
                 </div>
