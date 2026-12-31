@@ -79,3 +79,25 @@ html.is-discord-activity [data-story-selection-target="storySectionContent"] fie
   min-height: 360px;
   max-height: 60dvh;
 }
+
+/* A live Turbo update adds the sidebar to the existing host page. Stack the
+   current phase above the game and let long rounds scroll on small screens. */
+@media (width < 64rem) {
+  #status-content-inner:has(#game-progress-sidebar) {
+    align-items: flex-start;
+    overflow-y: auto;
+    padding-inline: 1rem;
+    padding-top: 4.5rem;
+  }
+
+  #status-content-inner:has(#game-progress-sidebar) > .card-primary {
+    flex-direction: column;
+    max-height: none;
+    overflow-wrap: anywhere;
+  }
+
+  #status-content-inner:has(#game-progress-sidebar) #turbo-target-status-page {
+    flex: none;
+    padding: 0.75rem;
+  }
+}
