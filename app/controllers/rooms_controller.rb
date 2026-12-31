@@ -317,9 +317,16 @@ class RoomsController < ApplicationController
       target: "/rooms/#{room.id}/game_credits",
     )
 
+    # The navigator can miss the broadcast while the story page connects.
+    # Reply directly as well. The host stays on its live status panel.
     respond_to do |format|
-      format.turbo_stream { render turbo_stream: [] }
-      format.html { redirect_to room_status_path(room) }
+      if @current_user.navigator? && !discord_authenticated?
+        format.turbo_stream { render turbo_stream: turbo_stream.action(:navigate, room_game_credits_path(room)) }
+        format.html { redirect_to room_game_credits_path(room), status: :see_other }
+      else
+        format.turbo_stream { render turbo_stream: [] }
+        format.html { redirect_to room_status_path(room) }
+      end
     end
   end
 
