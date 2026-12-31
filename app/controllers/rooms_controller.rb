@@ -402,11 +402,17 @@ class RoomsController < ApplicationController
     room = Room.find(params[:id])
     canonical = path_for_current_phase(room, @current_user)
 
-    if params[:current_path] == canonical
-      render json: { redirect_to: nil }
+    # On a submitted screen the player's status can lag behind the saved
+    # answer/vote. Reconcile the room phase instead, including the transition
+    # from Counting Votes to Round Complete which keeps the same URL.
+    current = if params[:submitted_phase].present?
+      prompt = room.current_game&.current_game_prompt
+      prompt && room.status == params[:submitted_phase] &&
+        [ game_prompt_waiting_path(prompt), game_prompt_results_path(prompt) ].include?(params[:current_path])
     else
-      render json: { redirect_to: canonical }
+      params[:current_path] == canonical
     end
+    render json: { redirect_to: current ? nil : canonical }
   end
 
   private

@@ -674,6 +674,18 @@ class RoomsControllerCrossRoomAndNavigationTest < ActionDispatch::IntegrationTes
     assert_nil response.parsed_body["redirect_to"]
   end
 
+  test "submitted screens do not rewind while user status jobs are queued" do
+    resume_session_as(@room_a.code, @player_a.name)
+
+    get check_room_navigation_path(@room_a, current_path: game_prompt_waiting_path(@prompt_a), submitted_phase: RoomStatus::Answering)
+    assert_nil response.parsed_body.fetch("redirect_to")
+
+    @room_a.update!(status: RoomStatus::Voting)
+    @player_a.update!(status: UserStatus::Voting)
+    get check_room_navigation_path(@room_a, current_path: game_prompt_results_path(@prompt_a), submitted_phase: RoomStatus::Voting)
+    assert_nil response.parsed_body.fetch("redirect_to")
+  end
+
   test "check_navigation allows waiting page when user has answered" do
     @player_a.update!(status: UserStatus::Answered)
     resume_session_as(@room_a.code, @player_a.name)

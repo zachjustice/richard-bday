@@ -17,15 +17,9 @@ class AnswersController < ApplicationController
       return turbo_nav_or_redirect_to game_prompt_path(params[:prompt_id])
     end
 
-    users_in_room = User.players.where(room_id: @current_room.id).count
-    submitted_answers = Answer.where(game_prompt_id: params[:prompt_id], game_id: @current_room.current_game_id).count
-    redirect_to_voting = submitted_answers >= users_in_room
-
-    # All answers have been collected, time to vote
-    if redirect_to_voting
-      return turbo_nav_or_redirect_to game_prompt_voting_path(params[:prompt_id])
-    end
-
+    # AnswerSubmittedJob owns the phase change. Until it runs, requesting
+    # voting would send the last player back to the form. The waiting action
+    # already redirects to voting if the job finishes before the next GET.
     turbo_nav_or_redirect_to game_prompt_waiting_path(params[:prompt_id])
   end
 end
