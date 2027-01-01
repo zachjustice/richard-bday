@@ -212,13 +212,13 @@ stories =  [
     ]
   },
   {
-    title: "Short Excerpt from an Essay on a Shakespearen play",
+    title: "Short Excerpt from an Essay on a Shakespearean play",
     original_text: 'In his essay "Preposterous Pleasures: Queer Theories and A Midsummer Night\'s Dream", Douglas E. Green explores possible interpretations of alternative sexuality that they find within the text of Shakespeare\'s "A Midsummer Night\'s Dream", in juxtaposition to the proscribed social mores of the culture at the time the play was written. They write that the essay "does not seek to rewrite it as a gay play but rather lend a critical analysis to overlooked themes of this underappreciated work of Shakespeare\'s. Green does not consider Shakespeare to have been a "sexual radical", but that the play represented a "topsy-turvy world" or "temporary holiday" that mediates or negotiates the "discontents of civilization, which while resolved neatly in the story\'s conclusion, do not resolve so neatly in real life. Green writes that theme of "homoeroticism" in the story must be considered in the context of the "culture of early modern England as a commentary on the "aesthetic rigidities of comic form and political ideologies."',
-    text: "In his essay 'Preposterous Pleasures: {1}', {2} explores possible interpretations of alternative sexuality that they find within the text of Shakespeare's '{3}', in juxtaposition to the proscribed social mores of the culture at the time the play was written.\n\nThey write that the essay 'does not seek to rewrite '{3}' as a {4} play but rather lend a critical analysis to overlooked themes of this underappreciated work of Shakespeare's.'\n\n{2} does not consider Shakespeare to have been a 'sexual radical', but that the play represented a 'topsy-turvy world' or 'temporary holiday' that mediates or negotiates the 'discontents of civilization', which while resolved neatly in the story's conclusion, do not resolve so neatly in real life.' They write that the theme of '{5}' in the story must be considered in the context of the 'culture of {6}' as a commentary on the 'aesthetic rigidities of comic form and political ideologies.'",
+    text: "In his essay 'Preposterous Pleasures: {1}', {2} explores possible interpretations of alternative sexuality that they find within the text of Shakespeare's '{3}', in juxtaposition to the proscribed social mores of the culture at the time the play was written.\n\nThey write that the essay 'does not seek to rewrite '{3}' as a {4} play but rather lend a critical analysis to overlooked themes of this underappreciated work of Shakespeare's.'\n\n{2} does not consider Shakespeare to have been a 'sexual radical', but that the play represented a 'topsy-turvy world' or 'temporary holiday' that mediates or negotiates the 'discontents of civilization', which while resolved neatly in the story's conclusion, do not resolve so neatly in real life. They write that the theme of '{5}' in the story must be considered in the context of the 'culture of {6}' as a commentary on the 'aesthetic rigidities of comic form and political ideologies.'",
     prompts: [
       {
         phrases: [
-          "What is a made-up title of an academic essay about sex that was required reading in your high school english class?"
+          "What is a made-up title of an academic essay about sex that was required reading in your high school English class?"
         ],
         tags: [ "title", "essay", "sex", "shakespeare_play" ]
       },
@@ -230,7 +230,7 @@ stories =  [
       },
       {
         phrases: [
-          "Historians have located a long-lost Shakespearean play. Surprisingly, its named: _____."
+          "Historians have located a long-lost Shakespearean play. Surprisingly, it's named: _____."
         ],
         tags: [ "title", "long_lost_shakespearean_play", "shakespeare_play" ]
       },
