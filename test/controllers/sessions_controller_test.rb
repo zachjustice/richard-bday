@@ -102,4 +102,29 @@ class SessionsControllerTest < ActionDispatch::IntegrationTest
     post "/session", params: { code: @room.code, name: "Returning" }
     assert_redirected_to show_room_path
   end
+
+  test "creator visiting their room code can return to the host screen" do
+    post "/rooms/create"
+    room = Room.last
+
+    get "/#{room.code.upcase}"
+    follow_redirect!
+    assert_select "a[href=?]", room_status_path(room), "Return to host screen"
+    assert_select "a", text: "Rejoin?", count: 0
+    assert_match "another browser or device", response.body
+  end
+
+  test "joining as a player from the host browser preserves the host session" do
+    post "/rooms/create"
+    room = Room.last
+
+    assert_no_difference [ "User.count", "Session.count" ] do
+      post "/session", params: { code: room.code.upcase, name: "Pip" }
+    end
+
+    assert_redirected_to room_status_path(room)
+    follow_redirect!
+    assert_response :success
+    assert_select "#flash-messages", /another browser or device/
+  end
 end

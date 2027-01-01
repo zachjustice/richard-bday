@@ -5,7 +5,8 @@ class SessionsController < ApplicationController
   def new
     session_id = cookies.signed[:player_session_id]
     if session_id && curr_session = Session.find_by(id: session_id)
-      @room = curr_session&.user&.room
+      @room = curr_session.user&.room
+      @hosting = curr_session.user&.creator?
     end
   end
 
@@ -40,6 +41,10 @@ class SessionsController < ApplicationController
     if session_id && curr_session = Session.find_by(id: session_id)
       room = curr_session.user.room
       if room.code == code
+        if curr_session.user.creator?
+          return redirect_to room_status_path(room), notice: "You're hosting this game. To play, join from another browser or device."
+        end
+
         return redirect_to after_authentication_url
       end
     end

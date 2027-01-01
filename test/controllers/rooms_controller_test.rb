@@ -484,6 +484,19 @@ class RoomsControllerTest < ActionDispatch::IntegrationTest
     assert_equal 1, Answer.where(id: [ answer1.id, answer2.id ], won: true).count
   end
 
+  test "host results offer Story Time only on the final round" do
+    post start_room_path(@room), params: { story: @story.id }
+    game = @room.reload.current_game
+    @room.update!(status: RoomStatus::Results)
+
+    get room_status_path(@room)
+    assert_select "form[action=?] input[type=submit][value=?]", "/rooms/#{@room.id}/next", "Next Round"
+
+    game.update!(current_game_prompt: GamePrompt.where(game: game).order(:order).last)
+    get room_status_path(@room)
+    assert_select "form[action=?] input[type=submit][value=?]", "/rooms/#{@room.id}/next", "Story Time"
+  end
+
   test "status for Results passes seeded=true to results-auto-advance when dev_seeded" do
     post start_room_path(@room), params: { story: @story.id }
     @room.reload

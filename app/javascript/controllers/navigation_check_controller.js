@@ -1,4 +1,5 @@
 import { Controller } from "@hotwired/stimulus"
+import { visitPhase } from "lib/navigate_dedupe"
 
 export default class extends Controller {
   static values = { roomId: Number, submittedPhase: String }
@@ -10,14 +11,19 @@ export default class extends Controller {
     // A phase broadcast can land between the form redirect and the new
     // page's stream subscription. Only passive screens need this fallback.
     if (this.hasSubmittedPhaseValue) {
+      // Allow the initial visit's one-second dedupe window to expire.
+      // Counting Votes and Round Complete share the same URL.
+      this.catchUpTimer = setTimeout(this.handleVisibilityChange, 1250)
       this.timer = setInterval(this.handleVisibilityChange, 5000)
     }
   }
 
   disconnect() {
     document.removeEventListener("visibilitychange", this.handleVisibilityChange)
+    clearTimeout(this.catchUpTimer)
     clearInterval(this.timer)
     this.request?.abort()
+    this.request = null
   }
 
   handleVisibilityChange() {
@@ -31,20 +37,21 @@ export default class extends Controller {
     const params = new URLSearchParams({ current_path: currentPath })
     if (this.hasSubmittedPhaseValue) params.set("submitted_phase", this.submittedPhaseValue)
 
-    this.request = new AbortController()
+    const request = new AbortController()
+    this.request = request
     try {
       const response = await fetch(`/rooms/${this.roomIdValue}/check_navigation?${params}`, {
-        signal: this.request.signal
+        signal: request.signal
       })
       const data = await response.json()
 
-      if (data.redirect_to && this.element.isConnected && window.location.pathname === currentPath) {
-        Turbo.visit(data.redirect_to)
+      if (data.redirect_to && !request.signal.aborted && this.element.isConnected && window.location.pathname === currentPath) {
+        visitPhase(data.redirect_to)
       }
     } catch (error) {
       if (error.name !== "AbortError") console.error("Navigation check failed:", error)
     } finally {
-      this.request = null
+      if (this.request === request) this.request = null
     }
   }
 }
