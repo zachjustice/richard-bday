@@ -12,13 +12,78 @@ export default class extends Controller {
     this.hideStatusTimeout = null
     this.restoreDraftIfNewer()
 
-    this.boundClearDraft = this.clearDraftFromLocalStorage.bind(this)
-    document.addEventListener("turbo:submit-start", this.boundClearDraft)
+    this.pendingSaves = new Map()
+    this.boundSubmitStart = this.handleSubmitStart.bind(this)
+    this.boundSubmitEnd = this.handleSubmitEnd.bind(this)
+    document.addEventListener("turbo:submit-start", this.boundSubmitStart)
+    document.addEventListener("turbo:submit-end", this.boundSubmitEnd)
   }
 
   disconnect() {
     clearTimeout(this.hideStatusTimeout)
-    document.removeEventListener("turbo:submit-start", this.boundClearDraft)
+    document.removeEventListener("turbo:submit-start", this.boundSubmitStart)
+    document.removeEventListener("turbo:submit-end", this.boundSubmitEnd)
+  }
+
+  // --- Save lifecycle ---
+
+  // Only the story form's own submission can make a draft obsolete. Blank and
+  // prompt forms on the same page must leave the draft alone.
+  isStoryFormSubmission(event) {
+    const form = event.target
+    if (!form || !this.hasTitleTarget) return false
+    return form === this.titleTarget.form
+  }
+
+  submissionKey(event) {
+    return event.detail?.formSubmission || event.target
+  }
+
+  handleSubmitStart(event) {
+    if (!this.isStoryFormSubmission(event)) return
+
+    const draft = this.readDraft()
+    this.pendingSaves.set(this.submissionKey(event), draft ? draft.revision : null)
+  }
+
+  handleSubmitEnd(event) {
+    const key = this.submissionKey(event)
+    if (!this.pendingSaves.has(key)) return
+
+    const revision = this.pendingSaves.get(key)
+    this.pendingSaves.delete(key)
+    if (!event.detail?.success || revision == null) return
+
+    // Edits typed while the save was in flight produce a newer revision that
+    // the server never received, so that draft must survive.
+    const draft = this.readDraft()
+    if (draft && draft.revision === revision) {
+      this.clearDraftFromLocalStorage()
+    } else if (draft) {
+      // The success response re-renders the form with the saved values; put
+      // the newer unsaved edits back once the new fields connect.
+      this.reapplyDraftRevision = draft.revision
+    }
+  }
+
+  titleTargetConnected() {
+    if (!this.reapplyDraftRevision) return
+
+    const draft = this.readDraft()
+    const revision = this.reapplyDraftRevision
+    this.reapplyDraftRevision = null
+    if (draft && draft.revision === revision) {
+      this.applyDraft(draft)
+      this.showStatus("unsaved")
+    }
+  }
+
+  applyDraft(draft) {
+    // Compare against strings rather than truthiness so cleared fields
+    // are restored as cleared.
+    if (typeof draft.title === "string" && this.hasTitleTarget) this.titleTarget.value = draft.title
+    if (typeof draft.text === "string" && this.hasTextTarget) this.textTarget.value = draft.text
+    if (typeof draft.originalText === "string" && this.hasOriginalTextTarget) this.originalTextTarget.value = draft.originalText
   }
 
   // --- Existing methods ---
@@ -94,11 +159,27 @@ export default class extends Controller {
     return `blanksies-draft-story-${this.storyIdValue}`
   }
 
+  nextRevision() {
+    this.revisionCounter = (this.revisionCounter || 0) + 1
+    return `${Date.now().toString(36)}-${this.revisionCounter}-${Math.random().toString(36).slice(2, 8)}`
+  }
+
+  readDraft() {
+    try {
+      const stored = localStorage.getItem(this.localStorageKey)
+      return stored ? JSON.parse(stored) : null
+    } catch (e) {
+      return null
+    }
+  }
+
   saveDraftToLocalStorage() {
     const draft = {
       title: this.hasTitleTarget ? this.titleTarget.value : null,
       text: this.hasTextTarget ? this.textTarget.value : null,
       originalText: this.hasOriginalTextTarget ? this.originalTextTarget.value : null,
+      revision: this.nextRevision(),
+      baseUpdatedAt: this.updatedAtValue,
       savedAt: new Date().toISOString()
     }
     try {
@@ -125,15 +206,15 @@ export default class extends Controller {
       const draftTime = new Date(draft.savedAt)
       const serverTime = new Date(this.updatedAtValue)
 
-      if (draftTime <= serverTime) {
+      // A draft based on the revision currently on the server was never
+      // saved, so keep it even if the client clock disagrees with the server.
+      const sameBase = draft.baseUpdatedAt && draft.baseUpdatedAt === this.updatedAtValue
+      if (!sameBase && draftTime <= serverTime) {
         this.clearDraftFromLocalStorage()
         return
       }
 
-      if (draft.title && this.hasTitleTarget) this.titleTarget.value = draft.title
-      if (draft.text && this.hasTextTarget) this.textTarget.value = draft.text
-      if (draft.originalText && this.hasOriginalTextTarget) this.originalTextTarget.value = draft.originalText
-
+      this.applyDraft(draft)
       this.showStatus("draft-restored")
     } catch (e) {
       this.clearDraftFromLocalStorage()
