@@ -203,7 +203,7 @@
   <div class="flex justify-center mt-4">
     <%= form_with url: "/rooms/#{current_room.id}/next", method: :post,
                   data: { results_auto_advance_target: "form" } do |form| %>
-      <%= form.submit(game_prompt.order + 1 == total_game_prompts ? "Story Time" : "Next Round", class: "btn-primary") %>
+      <%= form.submit(round_advance_label(game_prompt.order + 1, total_game_prompts), class: "btn-primary") %>
     <% end %>
   </div>
 </div>
