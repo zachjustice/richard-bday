@@ -17,4 +17,11 @@ class StoriesHelperTest < ActionView::TestCase
     assert_equal "Dr. Jones said wait...", render_plaintext("{1} Jones said {2}...", answers)
     assert_equal "wait...", render_plaintext("{2}.", { "{2}" => [ "wait...", 2 ] })
   end
+
+  test "a blank without a winning answer renders without a tooltip" do
+    html = render_story_with_tooltips("A {1} and a {2}.", { "{1}" => [ "cat", 7 ] })
+
+    assert_includes html, game_prompt_tooltip_path(7)
+    assert_equal "A cat and a .", strip_tags(html)
+  end
 end
