@@ -91,7 +91,7 @@ class RoomLifecycleTransitionsTest < ActionDispatch::IntegrationTest
   # Issue #60: each round advances once
   #################################################
 
-  test "simultaneous advances for one round create one next round and one deadline" do
+  test "repeated advances for one round preserve the first deadline" do
     start_game
     @room.update!(status: RoomStatus::Results)
     first_prompt_id = @room.current_game.current_game_prompt_id
@@ -147,6 +147,19 @@ class RoomLifecycleTransitionsTest < ActionDispatch::IntegrationTest
 
     assert_redirected_to room_status_path(@room)
     assert_equal snapshot, room_snapshot
+  end
+
+  test "Discord results include the current round ID in the navigator advance form" do
+    make_discord_room
+    start_game
+    @room.update!(status: RoomStatus::Results)
+    prompt_id = @room.current_game.current_game_prompt_id
+
+    get game_prompt_results_path(prompt_id), headers: @discord_headers
+
+    assert_response :success
+    assert_select "form[action=?] input[type=hidden][name=game_prompt_id][value=?]",
+      next_room_path(@room), prompt_id.to_s, count: 1
   end
 
   test "a paused host timer lets the navigator advance once and its late submit is ignored" do

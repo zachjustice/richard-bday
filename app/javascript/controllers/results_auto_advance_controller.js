@@ -104,14 +104,11 @@ export default class extends Controller {
   }
 
   _handleSubmit(event) {
-    // The first submit (countdown or click) is the round's one advance. It
-    // also stops the countdown; any later submit from this screen is dropped.
-    if (this._sent) {
+    // The submit event is the single transition for clicks and timer expiry.
+    if (!this.countdown.advance()) {
       event.preventDefault()
       return
     }
-    this._sent = true
-    this.countdown.claim()
     this.stopAnimation()
   }
 
