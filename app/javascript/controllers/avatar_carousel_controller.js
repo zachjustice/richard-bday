@@ -66,6 +66,7 @@ export default class extends Controller {
   }
 
   disconnect() {
+    this.stopSpin()
     this.teardownTouchEvents()
     this.teardownKeyboardEvents()
   }
@@ -80,6 +81,7 @@ export default class extends Controller {
   }
 
   navigate(direction) {
+    if (this.spinFrame != null) return
     const avatars = this.avatarsValue
     const newIndex = (this.indexValue + direction + avatars.length) % avatars.length
     this.indexValue = newIndex
@@ -180,6 +182,7 @@ export default class extends Controller {
   }
 
   select() {
+    if (this.spinFrame != null) return
     const avatar = this.avatarsValue[this.indexValue]
     const isTaken = this.takenValue.includes(avatar)
     const isCurrent = avatar === this.currentValue
@@ -280,15 +283,29 @@ export default class extends Controller {
     this.spinToRandom()
   }
 
+  stopSpin() {
+    if (this.spinFrame == null) return
+    cancelAnimationFrame(this.spinFrame)
+    this.spinFrame = null
+    this.carouselTarget.querySelectorAll('button[type="button"]').forEach(button => button.disabled = false)
+  }
+
   spinToRandom() {
+    if (this.spinFrame != null) return
     const avatars = this.avatarsValue
     const taken = this.takenValue
-    const current = this.currentValue
     const duration = this.spinDuration
 
     // Get available avatars (exclude taken, but include current for first load)
     const available = avatars.filter(a => !taken.includes(a))
     if (available.length === 0) return
+
+    this.element.querySelector('[data-avatar-container]').classList.remove('avatar-taken', 'avatar-current', 'avatar-available')
+    this.carouselTarget.querySelectorAll('button[type="button"]').forEach(button => button.disabled = true)
+    const submit = this.formTarget.querySelector('button[type="submit"]')
+    submit.disabled = true
+    submit.textContent = 'Shuffling…'
+    submit.classList.add('opacity-50', 'cursor-not-allowed')
 
     // Pick a random target
     const randomAvatar = available[Math.floor(Math.random() * available.length)]
@@ -323,19 +340,15 @@ export default class extends Controller {
       }
 
       if (progress < 1) {
-        requestAnimationFrame(spin)
+        this.spinFrame = requestAnimationFrame(spin)
       } else {
-        // Final position - always show as available (not current) after spin
+        this.stopSpin()
         this.indexValue = targetIndex
-        const finalAvatar = avatars[this.indexValue]
-        const isTaken = taken.includes(finalAvatar)
-        this.displayTarget.textContent = finalAvatar
-        this.updateIndicators()
-        this.updateVisualState(isTaken, false)
+        this.updateDisplay()
       }
     }
 
-    requestAnimationFrame(spin)
+    this.spinFrame = requestAnimationFrame(spin)
   }
 
   updateIndicatorsForIndex(index) {
