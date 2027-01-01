@@ -97,8 +97,9 @@ the droplet is sized up:
 
 - `config/deploy.yml` — Bump up `WEB_CONCURRENCY: 0` (Puma single mode), `JOB_CONCURRENCY: 1`,
   `RAILS_MAX_THREADS: 4`. The commented-out `job:` role can be enabled for a dedicated
-  jobs container. When doing so, flip `SOLID_QUEUE_IN_PUMA` to false and update
-  the retired-role check in `.kamal/hooks/post-deploy` and its test.
+  jobs container. Remove `SOLID_QUEUE_IN_PUMA` from the web environment first.
+  Puma checks whether the variable is set, so even the string `"false"` enables
+  the worker. Update the retired-role check in `.kamal/hooks/post-deploy` and its test.
 - `config/queue.yml` — Solid Queue workers run with `threads: 2`. Bump back to 3+ when
   RAM allows.
 - `config/recurring.yml` — recurring jobs are disabled in production to avoid spawning
