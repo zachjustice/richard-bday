@@ -10,8 +10,9 @@ class GamePhasesService
   end
 
   # Answering -> Voting. Returns false, changing nothing, when the room has
-  # already left Answering or has moved to another game or prompt.
-  def move_to_voting(expected_game_id:, expected_game_prompt_id:)
+  # already left Answering or has moved to another game or prompt. Answer
+  # jobs require quorum; the deadline job may advance an incomplete round.
+  def move_to_voting(expected_game_id:, expected_game_prompt_id:, require_quorum: false)
     moved = false
     old_timer_job_id = nil
     @room.with_lock do
@@ -19,6 +20,10 @@ class GamePhasesService
       next unless @room.status == RoomStatus::Answering &&
         @room.current_game_id == expected_game_id &&
         game&.current_game_prompt_id == expected_game_prompt_id
+      if require_quorum
+        answered, total = @room.answer_progress
+        next unless answered >= total
+      end
 
       User.players.where(room: @room).update_all(status: UserStatus::Voting)
 

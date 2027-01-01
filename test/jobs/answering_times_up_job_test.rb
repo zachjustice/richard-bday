@@ -26,6 +26,14 @@ class AnsweringTimesUpJobTest < ActiveSupport::TestCase
     assert move_called
   end
 
+  test "the answer deadline advances an incomplete round" do
+    User.create!(name: "Late#{SecureRandom.hex(4)}", room: @room, role: User::PLAYER, status: UserStatus::Answering)
+
+    AnsweringTimesUpJob.perform_now(@room, @game_prompt.id, @game.id)
+
+    assert_equal RoomStatus::Voting, @room.reload.status
+  end
+
   test "does nothing when room status is not Answering" do
     @room.update!(status: RoomStatus::Voting)
 
