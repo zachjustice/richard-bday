@@ -170,7 +170,7 @@ class RoomsControllerTest < ActionDispatch::IntegrationTest
 
     # Advance to next prompt
     @room.update!(status: RoomStatus::Results)
-    post next_room_path(@room)
+    post next_room_path(@room), params: { game_prompt_id: @room.reload.current_game.current_game_prompt_id }
 
     @room.reload
     second_prompt = @room.current_game.current_game_prompt
@@ -186,7 +186,7 @@ class RoomsControllerTest < ActionDispatch::IntegrationTest
     # Change status to something else
     @room.update!(status: RoomStatus::Results)
 
-    post next_room_path(@room)
+    post next_room_path(@room), params: { game_prompt_id: @room.reload.current_game.current_game_prompt_id }
 
     @room.reload
     assert_equal RoomStatus::Answering, @room.status
@@ -199,7 +199,7 @@ class RoomsControllerTest < ActionDispatch::IntegrationTest
     first_prompt_id = @room.current_game.current_game_prompt_id
 
     @room.update!(status: RoomStatus::Results)
-    post next_room_path(@room)
+    post next_room_path(@room), params: { game_prompt_id: @room.reload.current_game.current_game_prompt_id }
 
     @room.reload
     second_prompt_id = @room.current_game.current_game_prompt_id
@@ -215,7 +215,7 @@ class RoomsControllerTest < ActionDispatch::IntegrationTest
     game_prompts = GamePrompt.where(game_id: @room.current_game_id).order(:order)
     game_prompts.count.times do
       @room.update!(status: RoomStatus::Results)
-    post next_room_path(@room)
+    post next_room_path(@room), params: { game_prompt_id: @room.reload.current_game.current_game_prompt_id }
       @room.reload
     end
 
@@ -227,7 +227,7 @@ class RoomsControllerTest < ActionDispatch::IntegrationTest
     @room.reload
 
     @room.update!(status: RoomStatus::Results)
-    post next_room_path(@room)
+    post next_room_path(@room), params: { game_prompt_id: @room.reload.current_game.current_game_prompt_id }
 
     assert_redirected_to room_status_path(@room)
   end
@@ -239,7 +239,7 @@ class RoomsControllerTest < ActionDispatch::IntegrationTest
     first_prompt_id = @room.current_game.current_game_prompt_id
 
     @room.update!(status: RoomStatus::Results)
-    post next_room_path(@room)
+    post next_room_path(@room), params: { game_prompt_id: @room.reload.current_game.current_game_prompt_id }
 
     @room.reload
     # Verify the room state was updated correctly
@@ -255,7 +255,7 @@ class RoomsControllerTest < ActionDispatch::IntegrationTest
     game_prompts = GamePrompt.where(game_id: @room.current_game_id).order(:order)
     game_prompts.count.times do
       @room.update!(status: RoomStatus::Results)
-    post next_room_path(@room)
+    post next_room_path(@room), params: { game_prompt_id: @room.reload.current_game.current_game_prompt_id }
       @room.reload
     end
 
@@ -505,6 +505,16 @@ class RoomsControllerTest < ActionDispatch::IntegrationTest
     assert_select "form[action=?] input[type=submit][value=?]", "/rooms/#{@room.id}/next", "Story Time"
   end
 
+  test "host results advance form names the round on screen" do
+    post start_room_path(@room), params: { story: @story.id }
+    game = @room.reload.current_game
+    @room.update!(status: RoomStatus::Results)
+
+    get room_status_path(@room)
+    assert_select "form[action=?] input[type=hidden][name=game_prompt_id][value=?]",
+      "/rooms/#{@room.id}/next", game.current_game_prompt_id.to_s
+  end
+
   test "status for Results passes seeded=true to results-auto-advance when dev_seeded" do
     post start_room_path(@room), params: { story: @story.id }
     @room.reload
@@ -637,7 +647,7 @@ class RoomsControllerCrossRoomAndNavigationTest < ActionDispatch::IntegrationTes
     resume_session_as(@room_b.code, @creator_b.name)
     original_prompt_id = @room_a.current_game.current_game_prompt_id
 
-    post next_room_path(@room_a)
+    post next_room_path(@room_a), params: { game_prompt_id: @room_a.reload.current_game.current_game_prompt_id }
 
     assert_response :redirect
     @room_a.reload
@@ -842,7 +852,7 @@ class TurboNavOrRedirectToDiscordTest < ActionDispatch::IntegrationTest
 
   test "next action renders turbo_stream navigate for Discord POST" do
     @room.update!(status: RoomStatus::Results)
-    post next_room_path(@room), headers: @discord_headers
+    post next_room_path(@room), params: { game_prompt_id: @room.reload.current_game.current_game_prompt_id }, headers: @discord_headers
 
     assert_response :success
     assert_equal "text/vnd.turbo-stream.html", response.media_type
@@ -864,7 +874,7 @@ class TurboNavOrRedirectToDiscordTest < ActionDispatch::IntegrationTest
 
     room_c.update!(status: RoomStatus::Results)
     resume_session_as(room_c.code, navigator_c.name)
-    post next_room_path(room_c)
+    post next_room_path(room_c), params: { game_prompt_id: room_c.reload.current_game.current_game_prompt_id }
 
     assert_response :redirect
   end
@@ -958,7 +968,7 @@ class TurboNavOrRedirectToDiscordTest < ActionDispatch::IntegrationTest
     game_prompts.count.times do
       resume_session_as(@room.code, @creator.name)
       @room.update!(status: RoomStatus::Results)
-      post next_room_path(@room)
+      post next_room_path(@room), params: { game_prompt_id: @room.reload.current_game.current_game_prompt_id }
       @room.reload
     end
     end_session

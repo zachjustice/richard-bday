@@ -108,7 +108,7 @@ class GameFlowIntegrationTest < ActionDispatch::IntegrationTest
     assert_equal 1, Answer.where(game_prompt: first_prompt, won: true).count
 
     # Step 8: Advance to next prompt
-    post next_room_path(@room)
+    post next_room_path(@room), params: { game_prompt_id: @room.reload.current_game.current_game_prompt_id }
     # Creator is redirected back to status page
     second_prompt = GamePrompt.find_by(game_id: @room.current_game_id, order: 1)
     assert_redirected_to room_status_path(@room)
@@ -146,7 +146,7 @@ class GameFlowIntegrationTest < ActionDispatch::IntegrationTest
 
     # Step 9: Advance to final results (no more prompts)
     resume_session_as(@room.code, @creator.name)
-    post next_room_path(@room)
+    post next_room_path(@room), params: { game_prompt_id: @room.reload.current_game.current_game_prompt_id }
     # Creator is redirected back to status page
     assert_redirected_to room_status_path(@room)
 

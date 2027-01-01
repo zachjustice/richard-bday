@@ -1,5 +1,6 @@
 import { Controller } from "@hotwired/stimulus"
 import { timerPhase } from "lib/timer_phase"
+import { AdvanceCountdown } from "lib/advance_countdown"
 
 export default class extends Controller {
   static targets = ["display", "circle", "form", "pauseIcon", "playIcon", "timerButton"]
@@ -9,9 +10,7 @@ export default class extends Controller {
   }
 
   connect() {
-    this.paused = false
-    this.pausedAtRemaining = null
-    this.timeRemaining = this.durationValue
+    this.countdown = new AdvanceCountdown(this.durationValue, Date.now())
     this.circumference = 2 * Math.PI * 45
     this.circleTarget.style.strokeDasharray = this.circumference
     this.circleTarget.style.strokeDashoffset = 0
@@ -20,18 +19,23 @@ export default class extends Controller {
     this._onKeydown = this._handleKeydown.bind(this)
     document.addEventListener("keydown", this._onKeydown)
 
+    // A manual click and the countdown share one advance per round.
+    this._onSubmit = this._handleSubmit.bind(this)
+    this.formTarget.addEventListener("submit", this._onSubmit)
+
     if (this.seededValue) return
 
-    this.startTime = Date.now()
     this.animate()
   }
 
   disconnect() {
-    if (this.animationFrame) {
-      cancelAnimationFrame(this.animationFrame)
-      this.animationFrame = null
-    }
+    this.stopAnimation()
     document.removeEventListener("keydown", this._onKeydown)
+    this.formTarget.removeEventListener("submit", this._onSubmit)
+  }
+
+  get paused() {
+    return this.countdown.paused
   }
 
   toggle() {
@@ -43,14 +47,8 @@ export default class extends Controller {
   }
 
   pause() {
-    if (this.paused) return
-    this.paused = true
-    this.pausedAtRemaining = this.timeRemaining
-
-    if (this.animationFrame) {
-      cancelAnimationFrame(this.animationFrame)
-      this.animationFrame = null
-    }
+    if (!this.countdown.pause()) return
+    this.stopAnimation()
 
     this.timerButtonTarget.setAttribute("data-paused", "")
     this.pauseIconTarget.classList.add("hidden")
@@ -59,49 +57,62 @@ export default class extends Controller {
   }
 
   resume() {
-    if (!this.paused) return
-    this.paused = false
-
-    // Back-calculate startTime so existing animate() math works unchanged
-    const elapsedBeforePause = this.durationValue - this.pausedAtRemaining
-    this.startTime = Date.now() - (elapsedBeforePause * 1000)
-    this.pausedAtRemaining = null
+    if (!this.countdown.resume(Date.now())) return
 
     this.timerButtonTarget.removeAttribute("data-paused")
     this.playIconTarget.classList.add("hidden")
     this.pauseIconTarget.classList.remove("hidden")
     this.timerButtonTarget.setAttribute("aria-label", "Pause auto-advance timer")
-    this.animate()
+    if (!this.seededValue) this.animate()
   }
 
   animate() {
-    const elapsed = (Date.now() - this.startTime) / 1000
-    this.timeRemaining = Math.max(0, this.durationValue - elapsed)
+    const due = this.countdown.tick(Date.now())
 
     this.updateDisplay()
     this.updateCircle()
     this.updateColor()
 
-    if (this.timeRemaining > 0) {
-      this.animationFrame = requestAnimationFrame(() => this.animate())
-    } else if (!this.seededValue) {
+    if (due) {
+      this.animationFrame = null
       this.formTarget.requestSubmit()
+    } else if (this.countdown.running) {
+      this.animationFrame = requestAnimationFrame(() => this.animate())
+    }
+  }
+
+  stopAnimation() {
+    if (this.animationFrame) {
+      cancelAnimationFrame(this.animationFrame)
+      this.animationFrame = null
     }
   }
 
   updateDisplay() {
-    this.displayTarget.textContent = Math.ceil(this.timeRemaining)
+    this.displayTarget.textContent = Math.ceil(this.countdown.remaining)
   }
 
   updateCircle() {
-    const progress = this.timeRemaining / this.durationValue
+    const progress = this.countdown.remaining / this.durationValue
     const offset = this.circumference * (1 - progress)
     this.circleTarget.style.strokeDashoffset = offset
   }
 
   updateColor() {
-    const phase = timerPhase(this.timeRemaining, this.durationValue)
+    const phase = timerPhase(this.countdown.remaining, this.durationValue)
     this.timerButtonTarget.setAttribute("data-phase", phase)
+  }
+
+  _handleSubmit(event) {
+    // The first submit (countdown or click) is the round's one advance. It
+    // also stops the countdown; any later submit from this screen is dropped.
+    if (this._sent) {
+      event.preventDefault()
+      return
+    }
+    this._sent = true
+    this.countdown.claim()
+    this.stopAnimation()
   }
 
   _handleKeydown(event) {
