@@ -2,6 +2,14 @@ class AnswerSmoothingService
   MIN_SENTENCE_WORDS = 2
   MODEL = "claude-3-5-haiku-latest"
 
+  # Failures worth retrying. The service re-raises these so AnswerSmoothingJob
+  # can retry them; any other failure falls back to the original text.
+  TRANSIENT_ERRORS = [
+    Anthropic::Errors::APIConnectionError, # includes APITimeoutError
+    Anthropic::Errors::InternalServerError,
+    Anthropic::Errors::RateLimitError
+  ].freeze
+
   def initialize(answer)
     @answer = answer
     @game_prompt = answer.game_prompt
@@ -16,6 +24,8 @@ class AnswerSmoothingService
     smoothed = generate_smoothed_text(context)
 
     smoothed.presence || @answer.text
+  rescue *TRANSIENT_ERRORS
+    raise
   rescue StandardError => e
     Rails.logger.error("[AnswerSmoothingService] Failed for answer #{@answer.id}: #{e.message}")
     @answer.text

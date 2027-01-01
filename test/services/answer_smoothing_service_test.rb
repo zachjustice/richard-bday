@@ -250,4 +250,16 @@ class AnswerSmoothingServiceTest < ActiveSupport::TestCase
       assert_equal @answer.text, result
     end
   end
+
+  test "re-raises transient API errors so the job can retry" do
+    error = Anthropic::Errors::APIConnectionError.new(url: URI("https://api.anthropic.com"))
+    mock_client = Object.new
+    mock_client.define_singleton_method(:messages) { raise error }
+
+    AnswerSmoothingService.stub_any_instance(:anthropic_client, mock_client) do
+      assert_raises(Anthropic::Errors::APIConnectionError) do
+        AnswerSmoothingService.new(@answer).call
+      end
+    end
+  end
 end
