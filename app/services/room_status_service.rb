@@ -70,7 +70,7 @@ class RoomStatusService
 
   def results_specific_data(answers, votes)
     # Separate audience votes from player votes
-    player_votes = votes.by_players
+    player_votes = Vote.valid_player_votes(room: @room, game_prompt: @room.current_game.current_game_prompt)
     audience_votes = votes.by_audience
 
     # Unified points-based calculation for player votes only

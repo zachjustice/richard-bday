@@ -105,15 +105,16 @@ class RoomStatusServiceTest < ActiveSupport::TestCase
     # player2 ranks: answer1=1st(30), answer3=2nd(20)
     Vote.create!(user: @player2, answer: @answer1, game: @game, game_prompt: @game_prompt, rank: 1)
     Vote.create!(user: @player2, answer: @answer3, game: @game, game_prompt: @game_prompt, rank: 2)
-    # player1 ranks: answer2=1st(30)
+    # player1 ranks: answer2=1st(30), answer3=2nd(20)
     Vote.create!(user: @player1, answer: @answer2, game: @game, game_prompt: @game_prompt, rank: 1)
+    Vote.create!(user: @player1, answer: @answer3, game: @game, game_prompt: @game_prompt, rank: 2)
 
     SelectWinnerService.new(@game_prompt, @room).call
     result = RoomStatusService.new(@room).call
 
     assert_equal 30, result[:points_by_answer][@answer1.id]
     assert_equal 30, result[:points_by_answer][@answer2.id]
-    assert_equal 20, result[:points_by_answer][@answer3.id]
+    assert_equal 40, result[:points_by_answer][@answer3.id]
   end
 
   test "enqueues AnswerSmoothingJob when smooth_answers enabled" do

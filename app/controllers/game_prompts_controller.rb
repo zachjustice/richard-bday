@@ -163,7 +163,7 @@ class GamePromptsController < ApplicationController
   def tooltip
     @game_prompt = GamePrompt.find(params[:id])
     @answers = Answer.where(game_prompt_id: @game_prompt.id)
-    @votes = Vote.by_players.where(game_prompt_id: @game_prompt.id)
+    @votes = Vote.valid_player_votes(room: @game_prompt.game.room, game_prompt: @game_prompt)
 
     @votes_by_answer = @votes.group_by(&:answer_id)
 

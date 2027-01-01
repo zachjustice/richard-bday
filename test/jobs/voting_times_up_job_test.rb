@@ -1,6 +1,6 @@
 require "test_helper"
 
-class VotingTimesUpJobTest < ActiveSupport::TestCase
+class VotingTimesUpJobTest < ActionDispatch::IntegrationTest
   def setup
     suffix = SecureRandom.hex(4)
 
@@ -62,6 +62,22 @@ class VotingTimesUpJobTest < ActiveSupport::TestCase
     assert_equal RoomStatus::Results, @room.reload.status
     assert answer2.reload.won?, "the partial ballot must contribute no points"
     assert_not answer3.reload.won?
+
+    results = RoomStatusService.new(@room).call
+    assert_equal 30, results[:points_by_answer][answer2.id]
+    assert_equal 20, results[:points_by_answer][answer3.id]
+    assert_equal 1, results[:votes_by_answer][answer2.id].size
+    assert_equal 1, results[:votes_by_answer][answer3.id].size
+
+    podium = CreditsService.new(@game).call[:podium]
+    assert_equal [ [ answer2.user_id, 30 ], [ answer3.user_id, 20 ] ],
+      podium.map { |entry| [ entry[:user].id, entry[:points] ] }
+
+    get "/game_prompts/#{@game_prompt.id}/tooltip"
+    assert_response :success
+    rows = response.parsed_body.css(".tooltip-content .flex.flex-col > div")
+    assert_includes rows.find { |row| row.text.include?(answer2.text) }.text, "1 vote"
+    assert_includes rows.find { |row| row.text.include?(answer3.text) }.text, "1 vote"
   end
 
   test "deadline ignores a persisted self vote in a ranked ballot" do
