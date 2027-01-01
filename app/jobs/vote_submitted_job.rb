@@ -7,29 +7,32 @@ class VoteSubmittedJob < ApplicationJob
 
     user = vote.user
 
-    # if the room is in "Answering" status, return early.
-    # if the room has moved on passed the game_prompt for which the answer was submitted, return early.
-    room.reload
-    if room.status != RoomStatus::Voting || room.current_game.current_game_prompt_id != vote.game_prompt_id
-      return
+    accepted = false
+    should_show_results = false
+    users_in_room = voted_users = nil
+
+    room.with_lock do
+      game = room.current_game
+      next unless room.status == RoomStatus::Voting &&
+        room.current_game_id == vote.game_id &&
+        game&.current_game_prompt_id == vote.game_prompt_id
+
+      # Ranked votes only complete the player's turn once every rank is saved.
+      if room.ranked_voting?
+        answers_count = Answer.where(game_prompt_id: vote.game_prompt_id)
+          .where.not(user_id: user.id).count
+        required_ranks = [ answers_count, room.max_ranks ].min
+        submitted_ranks = Vote.where(user_id: user.id, game_prompt_id: vote.game_prompt_id).count
+        next if submitted_ranks < required_ranks
+      end
+
+      user.update!(status: UserStatus::Voted)
+      users_in_room = User.players.where(room_id: room.id).count
+      voted_users = User.players.where(room_id: room.id, status: UserStatus::Voted).count
+      should_show_results = voted_users >= users_in_room
+      accepted = true
     end
-
-    # For ranked voting, check if user has submitted all required ranks before marking as voted
-    if room.ranked_voting?
-      answers_count = Answer.where(
-        game_prompt_id: vote.game_prompt_id
-      ).where.not(user_id: user.id).count  # Exclude user's own answer
-      required_ranks = [ answers_count, room.max_ranks ].min
-      submitted_ranks = Vote.where(
-        user_id: user.id,
-        game_prompt_id: vote.game_prompt_id
-      ).count
-
-      # Only mark as voted when all ranks are submitted
-      return unless submitted_ranks >= required_ranks
-    end
-
-    vote.user.update!(status: UserStatus::Voted)
+    return unless accepted
 
     Turbo::StreamsChannel.broadcast_replace_to(
       "rooms:#{room.id}:votes",
@@ -46,9 +49,6 @@ class VoteSubmittedJob < ApplicationJob
       locals: { user: user }
     )
 
-    users_in_room = User.players.where(room_id: room.id).count
-    voted_users = User.players.where(room_id: room.id, status: UserStatus::Voted).count
-
     # Update "X of N done" counter
     Turbo::StreamsChannel.broadcast_action_to(
       "rooms:#{room.id}:avatar-status",
@@ -58,9 +58,8 @@ class VoteSubmittedJob < ApplicationJob
     )
 
     # Check if its time to view the results!
-    if voted_users >= users_in_room && room.status == RoomStatus::Voting
-      SelectWinnerService.new(room.current_game.current_game_prompt, room).call
-      GamePhasesService.new(room).move_to_results
+    if should_show_results
+      GamePhasesService.new(room).move_to_results(expected_game_id: vote.game_id, expected_game_prompt_id: vote.game_prompt_id)
     end
   end
 end

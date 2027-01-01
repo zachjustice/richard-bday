@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "minitest/mock"
 
 class GamePhasesServiceTest < ActiveSupport::TestCase
   setup do
@@ -21,6 +22,7 @@ class GamePhasesServiceTest < ActiveSupport::TestCase
 
     @room.update!(current_game: @game)
     @game.update!(current_game_prompt: @game_prompt)
+    @creator = User.create!(name: "Creator#{suffix}", room: @room, role: User::CREATOR)
   end
 
   test "cancel_scheduled_job returns early when job_id is nil" do
@@ -60,7 +62,7 @@ class GamePhasesServiceTest < ActiveSupport::TestCase
         published_deadline = data.fetch(:room).current_game.next_game_phase_time
       end
 
-      service.move_to_voting
+      service.move_to_voting(expected_game_id: @game.id, expected_game_prompt_id: @game_prompt.id)
 
       assert_equal 2.minutes.from_now + GameConstants::COUNTDOWN_FORGIVENESS_SECONDS, published_deadline
     end
@@ -80,7 +82,7 @@ class GamePhasesServiceTest < ActiveSupport::TestCase
     # Stub broadcast methods to avoid ActionCable errors in test
     service.define_singleton_method(:update_room_status_view) { |*| }
 
-    service.move_to_voting
+    service.move_to_voting(expected_game_id: @game.id, expected_game_prompt_id: @game_prompt.id)
 
     assert_equal "test-answering-job-id", called_with
   end
@@ -100,9 +102,123 @@ class GamePhasesServiceTest < ActiveSupport::TestCase
     # Stub broadcast methods to avoid ActionCable errors in test
     service.define_singleton_method(:update_room_status_view) { |*| }
 
-    service.move_to_results
+    service.move_to_results(expected_game_id: @game.id, expected_game_prompt_id: @game_prompt.id)
 
     assert_equal "test-voting-job-id", called_with
+  end
+
+  test "move_to_voting leaves a room that already left Answering untouched" do
+    @room.update!(status: RoomStatus::Voting)
+    @game.update!(voting_timer_job_id: "existing-voting-job")
+
+    assert_not GamePhasesService.new(@room).move_to_voting(expected_game_id: @game.id, expected_game_prompt_id: @game_prompt.id)
+
+    assert_equal RoomStatus::Voting, @room.reload.status
+    assert_equal "existing-voting-job", @game.reload.voting_timer_job_id
+  end
+
+  test "move_to_voting runs only once when two triggers race" do
+    first = GamePhasesService.new(Room.find(@room.id))
+    second = GamePhasesService.new(Room.find(@room.id))
+    [ first, second ].each { |s| s.define_singleton_method(:update_room_status_view) { |*| } }
+
+    assert first.move_to_voting(expected_game_id: @game.id, expected_game_prompt_id: @game_prompt.id)
+    assert_not second.move_to_voting(expected_game_id: @game.id, expected_game_prompt_id: @game_prompt.id)
+    assert_equal RoomStatus::Voting, @room.reload.status
+  end
+
+  test "move_to_results leaves a room that already left Voting untouched" do
+    @room.update!(status: RoomStatus::Answering)
+
+    assert_not GamePhasesService.new(@room).move_to_results(expected_game_id: @game.id, expected_game_prompt_id: @game_prompt.id)
+
+    assert_equal RoomStatus::Answering, @room.reload.status
+  end
+
+  test "transitions reject a different expected game even when the prompt matches" do
+    service = GamePhasesService.new(@room)
+    wrong_game_id = @game.id + 1_000_000
+
+    assert_not service.move_to_voting(expected_game_id: wrong_game_id, expected_game_prompt_id: @game_prompt.id)
+    assert_equal RoomStatus::Answering, @room.reload.status
+
+    @room.update!(status: RoomStatus::Voting)
+    assert_not service.move_to_results(expected_game_id: wrong_game_id, expected_game_prompt_id: @game_prompt.id)
+    assert_equal RoomStatus::Voting, @room.reload.status
+    assert_not Answer.where(game_prompt: @game_prompt, won: true).exists?
+  end
+
+  test "old answering job cannot advance the next round after its initial check" do
+    next_blank = Blank.create!(story: @story, tags: "verb")
+    next_prompt = Prompt.create!(description: "Next #{SecureRandom.hex(4)}", tags: "verb", creator: @editor)
+    next_game_prompt = GamePrompt.create!(game: @game, prompt: next_prompt, blank: next_blank, order: 1)
+    old_game_prompt_id = @game_prompt.id
+    service = GamePhasesService.new(@room)
+
+    GamePhasesService.stub(:new, proc { |_room|
+      @game.update!(current_game_prompt: next_game_prompt)
+      service
+    }) do
+      AnsweringTimesUpJob.perform_now(@room, old_game_prompt_id, @game.id)
+    end
+
+    assert_equal RoomStatus::Answering, @room.reload.status
+    assert_equal next_game_prompt.id, @game.reload.current_game_prompt_id
+  end
+
+  test "old voting job cannot select a winner or advance the next round" do
+    @room.update!(status: RoomStatus::Voting)
+    next_blank = Blank.create!(story: @story, tags: "verb")
+    next_prompt = Prompt.create!(description: "Next #{SecureRandom.hex(4)}", tags: "verb", creator: @editor)
+    next_game_prompt = GamePrompt.create!(game: @game, prompt: next_prompt, blank: next_blank, order: 1)
+    old_game_prompt_id = @game_prompt.id
+    service = GamePhasesService.new(@room)
+
+    GamePhasesService.stub(:new, proc { |_room|
+      @game.update!(current_game_prompt: next_game_prompt)
+      service
+    }) do
+      VotingTimesUpJob.perform_now(@room, old_game_prompt_id, @game.id)
+    end
+
+    assert_equal RoomStatus::Voting, @room.reload.status
+    assert_equal next_game_prompt.id, @game.reload.current_game_prompt_id
+    assert_not Answer.where(game_prompt: [ @game_prompt, next_game_prompt ], won: true).exists?
+  end
+
+  test "failed voting transition preserves answering timer" do
+    @game.update!(answering_timer_job_id: "answering-timer")
+    service = GamePhasesService.new(@room)
+    cancelled = []
+    service.define_singleton_method(:cancel_scheduled_job) { |job_id| cancelled << job_id }
+
+    assert_raises(RuntimeError) do
+      VotingTimesUpJob.stub(:new, proc { raise "scheduling failed" }) do
+        service.move_to_voting(expected_game_id: @game.id, expected_game_prompt_id: @game_prompt.id)
+      end
+    end
+
+    assert_equal RoomStatus::Answering, @room.reload.status
+    assert_equal [], cancelled
+    assert_equal "answering-timer", @game.reload.answering_timer_job_id
+  end
+
+  test "failed results transition preserves voting timer" do
+    @room.update!(status: RoomStatus::Voting)
+    @game.update!(voting_timer_job_id: "voting-timer")
+    service = GamePhasesService.new(@room)
+    cancelled = []
+    service.define_singleton_method(:cancel_scheduled_job) { |job_id| cancelled << job_id }
+
+    assert_raises(RuntimeError) do
+      SelectWinnerService.stub(:new, proc { raise "selection failed" }) do
+        service.move_to_results(expected_game_id: @game.id, expected_game_prompt_id: @game_prompt.id)
+      end
+    end
+
+    assert_equal RoomStatus::Voting, @room.reload.status
+    assert_equal [], cancelled
+    assert_equal "voting-timer", @game.reload.voting_timer_job_id
   end
 
   test "broadcast_avatar_accolades broadcasts replace_to for each player" do

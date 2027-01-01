@@ -4,6 +4,7 @@ require "minitest/mock"
 class RoomsControllerTest < ActionDispatch::IntegrationTest
   setup do
     @room = rooms(:one)
+    @room.update!(status: RoomStatus::StorySelection)
     @story = stories(:one)
 
     # Set up the user in the room and authenticate
@@ -168,6 +169,7 @@ class RoomsControllerTest < ActionDispatch::IntegrationTest
     assert_equal 0, first_prompt.order
 
     # Advance to next prompt
+    @room.update!(status: RoomStatus::Results)
     post next_room_path(@room)
 
     @room.reload
@@ -196,6 +198,7 @@ class RoomsControllerTest < ActionDispatch::IntegrationTest
 
     first_prompt_id = @room.current_game.current_game_prompt_id
 
+    @room.update!(status: RoomStatus::Results)
     post next_room_path(@room)
 
     @room.reload
@@ -211,7 +214,8 @@ class RoomsControllerTest < ActionDispatch::IntegrationTest
     # Advance through all prompts (we start at prompt 0, so need to advance count times)
     game_prompts = GamePrompt.where(game_id: @room.current_game_id).order(:order)
     game_prompts.count.times do
-      post next_room_path(@room)
+      @room.update!(status: RoomStatus::Results)
+    post next_room_path(@room)
       @room.reload
     end
 
@@ -222,6 +226,7 @@ class RoomsControllerTest < ActionDispatch::IntegrationTest
     post start_room_path(@room), params: { story: @story.id }
     @room.reload
 
+    @room.update!(status: RoomStatus::Results)
     post next_room_path(@room)
 
     assert_redirected_to room_status_path(@room)
@@ -233,6 +238,7 @@ class RoomsControllerTest < ActionDispatch::IntegrationTest
 
     first_prompt_id = @room.current_game.current_game_prompt_id
 
+    @room.update!(status: RoomStatus::Results)
     post next_room_path(@room)
 
     @room.reload
@@ -248,7 +254,8 @@ class RoomsControllerTest < ActionDispatch::IntegrationTest
     # Advance through all prompts
     game_prompts = GamePrompt.where(game_id: @room.current_game_id).order(:order)
     game_prompts.count.times do
-      post next_room_path(@room)
+      @room.update!(status: RoomStatus::Results)
+    post next_room_path(@room)
       @room.reload
     end
 
@@ -393,6 +400,7 @@ class RoomsControllerTest < ActionDispatch::IntegrationTest
     @room.reload
     post end_room_game_path(@room)
     @room.reload
+    post initialize_room_path(@room)
 
     assert_difference("Game.count", 1) do
       post start_room_path(@room), params: { story: @story.id }
@@ -594,6 +602,7 @@ class RoomsControllerCrossRoomAndNavigationTest < ActionDispatch::IntegrationTes
 
     # Start a game in Room A so we have a current_game + current_game_prompt
     resume_session_as(@room_a.code, @creator_a.name)
+    post initialize_room_path(@room_a)
     post start_room_path(@room_a), params: { story: @story.id }
     @room_a.reload
     @game_a = @room_a.current_game
@@ -801,6 +810,7 @@ class TurboNavOrRedirectToDiscordTest < ActionDispatch::IntegrationTest
 
     # Start a game via cookie session (creator), then use Discord token for tests
     resume_session_as(@room.code, @creator.name)
+    post initialize_room_path(@room)
     post start_room_path(@room), params: { story: @story.id }
     @room.reload
     @game = @room.current_game
@@ -831,6 +841,7 @@ class TurboNavOrRedirectToDiscordTest < ActionDispatch::IntegrationTest
   end
 
   test "next action renders turbo_stream navigate for Discord POST" do
+    @room.update!(status: RoomStatus::Results)
     post next_room_path(@room), headers: @discord_headers
 
     assert_response :success
@@ -847,9 +858,11 @@ class TurboNavOrRedirectToDiscordTest < ActionDispatch::IntegrationTest
     navigator_c = User.create!(name: "NavC#{suffix2}", room: room_c, role: User::NAVIGATOR)
 
     resume_session_as(room_c.code, creator_c.name)
+    post initialize_room_path(room_c)
     post start_room_path(room_c), params: { story: @story.id }
     room_c.reload
 
+    room_c.update!(status: RoomStatus::Results)
     resume_session_as(room_c.code, navigator_c.name)
     post next_room_path(room_c)
 
@@ -927,6 +940,7 @@ class TurboNavOrRedirectToDiscordTest < ActionDispatch::IntegrationTest
     )
     player_token = DiscordActivityToken.create_for_user(player)
     player_headers = { "Authorization" => "Bearer #{player_token.token}" }
+    @room.update!(status: RoomStatus::Credits)
 
     post start_new_room_game_path(@room), headers: player_headers
 
@@ -943,6 +957,7 @@ class TurboNavOrRedirectToDiscordTest < ActionDispatch::IntegrationTest
     game_prompts = GamePrompt.where(game_id: @game.id).order(:order)
     game_prompts.count.times do
       resume_session_as(@room.code, @creator.name)
+      @room.update!(status: RoomStatus::Results)
       post next_room_path(@room)
       @room.reload
     end
@@ -1017,6 +1032,7 @@ class RoomsControllerStoryAndCreditsTest < ActionDispatch::IntegrationTest
 
     # Start a game and create winning answers for all prompts
     resume_session_as(@room.code, @creator.name)
+    post initialize_room_path(@room)
     post start_room_path(@room), params: { story: @story.id }
     @room.reload
     @game = @room.current_game

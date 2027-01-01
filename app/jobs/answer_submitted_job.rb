@@ -2,14 +2,23 @@ class AnswerSubmittedJob < ApplicationJob
   def perform(answer)
     room = answer.game.room
 
-    # if the room is in "Answering" status, return early.
-    # if the room has moved on passed the game_prompt for which the answer was submitted, return early.
-    room.reload
-    if room.status != RoomStatus::Answering || room.current_game.current_game_prompt_id != answer.game_prompt_id
-      return
-    end
+    accepted = false
+    should_start_voting = false
+    users_in_room = answered_users = nil
 
-    answer.user.update!(status: UserStatus::Answered)
+    room.with_lock do
+      game = room.current_game
+      next unless room.status == RoomStatus::Answering &&
+        room.current_game_id == answer.game_id &&
+        game&.current_game_prompt_id == answer.game_prompt_id
+
+      answer.user.update!(status: UserStatus::Answered)
+      users_in_room = User.players.where(room: room).count
+      answered_users = User.players.where(room: room, status: UserStatus::Answered).count
+      should_start_voting = answered_users >= users_in_room
+      accepted = true
+    end
+    return unless accepted
 
     Turbo::StreamsChannel.broadcast_replace_to(
       "rooms:#{room.id}:answers",
@@ -26,9 +35,6 @@ class AnswerSubmittedJob < ApplicationJob
       locals: { user: answer.user }
     )
 
-    users_in_room = User.players.where(room: room).count
-    answered_users = User.players.where(room: room, status: UserStatus::Answered).count
-
     # Update "X of N done" counter
     Turbo::StreamsChannel.broadcast_action_to(
       "rooms:#{room.id}:avatar-status",
@@ -38,8 +44,8 @@ class AnswerSubmittedJob < ApplicationJob
     )
 
     # Check if its time to start voting!
-    if answered_users >= users_in_room && room.status == RoomStatus::Answering
-      GamePhasesService.new(room).move_to_voting
+    if should_start_voting
+      GamePhasesService.new(room).move_to_voting(expected_game_id: answer.game_id, expected_game_prompt_id: answer.game_prompt_id)
     end
   end
 end

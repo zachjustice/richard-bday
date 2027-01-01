@@ -216,7 +216,7 @@ class Helpers
 
     # Start timer for answers
     if use_times_up_job
-      AnsweringTimesUpJob.set(wait_until: next_game_phase_time).perform_later(room, next_game_prompt_id)
+      AnsweringTimesUpJob.set(wait_until: next_game_phase_time).perform_later(room, next_game_prompt_id, room.current_game_id)
     end
   end
 

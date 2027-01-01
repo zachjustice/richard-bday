@@ -1,6 +1,8 @@
 require "test_helper"
+require_relative "phase_interleaving_helper"
 
 class AnswerSubmittedJobTest < ActiveSupport::TestCase
+  include PhaseInterleavingHelper
   def setup
     suffix = SecureRandom.hex(4)
 
@@ -24,6 +26,13 @@ class AnswerSubmittedJobTest < ActiveSupport::TestCase
     @user2 = User.create!(name: "AS2#{suffix}", room: @room, role: User::PLAYER, status: UserStatus::Answering)
 
     @answer1 = Answer.create!(game_prompt: @game_prompt, game: @game, user: @user1, text: "hello")
+  end
+
+  test "a vote during answer processing cannot be overwritten by a stale answer" do
+    assert_transition_waits_for_status_write(
+      record: @answer1, job: AnswerSubmittedJob,
+      transition_status: RoomStatus::Voting, user_status: UserStatus::Voted
+    )
   end
 
   test "returns early when room status is not Answering" do

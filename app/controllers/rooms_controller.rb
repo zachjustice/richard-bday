@@ -1,6 +1,18 @@
 class RoomsController < ApplicationController
   include ActionController::Live
   include GamePhaseNavigation
+
+  # Raised inside a transition to roll back every write made so far.
+  class TransitionFailed < StandardError; end
+
+  # Phases in which no game is being played and a story can be picked.
+  LOBBY_PHASES = [ RoomStatus::WaitingRoom, RoomStatus::StorySelection ].freeze
+  # Phases that belong to a game and therefore need room.current_game.
+  GAME_PHASES = [
+    RoomStatus::Answering, RoomStatus::Voting, RoomStatus::Results,
+    RoomStatus::FinalResults, RoomStatus::Credits
+  ].freeze
+  ENDGAME_PHASES = [ RoomStatus::FinalResults, RoomStatus::Credits ].freeze
   allow_unauthenticated_access only: %i[ _create create ]
   before_action :in_room?, except: %i[ _create create ]
   before_action :redirect_to_active_game, only: %i[ show waiting_for_new_game ]
@@ -14,7 +26,10 @@ class RoomsController < ApplicationController
       return turbo_nav_or_redirect_to room_status_path(room)
     end
 
-    room.update!(status: RoomStatus::StorySelection)
+    moved = transition_room(room, from: LOBBY_PHASES) do
+      room.update!(status: RoomStatus::StorySelection)
+    end
+    return reject_transition(room) unless moved
 
     status_data = RoomStatusService.new(room).call
     GamePhasesService.new(room).update_room_status_view("rooms/status/story_selection", status_data, true)
@@ -32,31 +47,34 @@ class RoomsController < ApplicationController
   end
 
   def start
-    story_id = params[:story]
-    room_id = params[:id]
+    story = Story.find(params[:story])
+    room = Room.find(params[:id])
+    first_game_prompt_id = nil
 
-    story = Story.find(story_id)
-    room = Room.find(room_id)
+    begin
+      moved = transition_room(room, from: RoomStatus::StorySelection) do
+        # Update voting style if provided
+        if params[:room] && params[:room][:voting_style]
+          room.update!(voting_style: params[:room][:voting_style])
+        end
 
-    # Update voting style if provided
-    if params[:room] && params[:room][:voting_style]
-      room.update!(voting_style: params[:room][:voting_style])
+        game = Game.new(story: story, room: room)
+        raise TransitionFailed, game.errors.full_messages.to_sentence unless game.save
+
+        first_game_prompt_id = create_game_prompts(story, game).first&.id
+        raise TransitionFailed, "this story has no blanks" unless first_game_prompt_id
+
+        room.update!(current_game: game)
+        advance_to_game_prompt!(room, first_game_prompt_id)
+      end
+    rescue TransitionFailed, ActiveRecord::RecordInvalid => e
+      room.reload
+      flash[:alert] = "Couldn't start game: #{e.message}"
+      return turbo_nav_or_redirect_to room_status_path(room)
     end
+    return reject_transition(room) unless moved
 
-    game = Game.new(
-      story_id: story_id,
-      room_id: room_id,
-    )
-    if !game.save
-      flash.notice = "Couldn't start game: #{game.errors.full_messages}"
-      return redirect_to controller: "rooms", action: "status", id: room_id
-    end
-
-    first_game_prompt_id = create_game_prompts(story, game).first.id
-
-    room.update!(current_game_id: game.id)
-
-    move_to_next_game_prompt(room, first_game_prompt_id)
+    broadcast_game_prompt_started(room, first_game_prompt_id)
 
     status_data = RoomStatusService.new(room).call
     GamePhasesService.new(room).update_room_status_view("rooms/status/answering", status_data)
@@ -69,7 +87,7 @@ class RoomsController < ApplicationController
           render turbo_stream: []
         end
       end
-      format.html { redirect_to controller: "rooms", action: "status", id: room_id }
+      format.html { redirect_to controller: "rooms", action: "status", id: room.id }
     end
   end
 
@@ -116,13 +134,24 @@ class RoomsController < ApplicationController
   # this calls needs to trigger updating the room status view, broadcast the next prompt or final results events, and redirect to the next prompt
   def next
     room = Room.find(params[:id])
-    prev_game_prompt_id = room.current_game.current_game_prompt_id
-    current_game_prompt_order = room.current_game.current_game_prompt.order
-    next_game_prompt_id = GamePrompt.find_by(game_id: room.current_game_id, order: current_game_prompt_order + 1)&.id
+    next_game_prompt_id = nil
+
+    # Only Results may advance. A repeated click finds the room already in
+    # Answering (or FinalResults) and is rejected instead of skipping a round.
+    moved = transition_room(room, from: RoomStatus::Results) do
+      game = room.current_game
+      raise ActiveRecord::Rollback unless game&.current_game_prompt
+
+      next_game_prompt_id = GamePrompt.find_by(game_id: game.id, order: game.current_game_prompt.order + 1)&.id
+      if next_game_prompt_id.nil?
+        room.update!(status: RoomStatus::FinalResults)
+      else
+        advance_to_game_prompt!(room, next_game_prompt_id)
+      end
+    end
+    return reject_transition(room) unless moved
 
     if next_game_prompt_id.nil?
-      room.update!(status: RoomStatus::FinalResults)
-
       status_data = RoomStatusService.new(room).call
       GamePhasesService.new(room).update_room_status_view("rooms/status/final_results", status_data)
 
@@ -137,7 +166,7 @@ class RoomsController < ApplicationController
         turbo_nav_or_redirect_to room_story_path(room)
       end
     else
-      move_to_next_game_prompt(room, next_game_prompt_id)
+      broadcast_game_prompt_started(room, next_game_prompt_id)
       status_data = RoomStatusService.new(room).call
       GamePhasesService.new(room).update_room_status_view("rooms/status/answering", status_data)
 
@@ -222,13 +251,11 @@ class RoomsController < ApplicationController
   # called by the user with the navigator role (first user to join room) to end the game.
   def end_game
     current_room = Room.find(params[:id])
-    current_room.current_game&.update!(
-      current_game_prompt: nil
-    )
-    current_room.update!(
-      status: RoomStatus::WaitingRoom,
-      current_game: nil
-    )
+    moved = transition_room(current_room, from: GAME_PHASES) do
+      current_room.current_game&.update!(current_game_prompt: nil)
+      current_room.update!(status: RoomStatus::WaitingRoom, current_game: nil)
+    end
+    return reject_transition(current_room) unless moved
 
     Turbo::StreamsChannel.broadcast_action_to(
       "rooms:#{current_room.id}:nav-updates",
@@ -304,7 +331,10 @@ class RoomsController < ApplicationController
   # Transition from FinalResults to Credits phase
   def show_credits
     room = Room.find(params[:id])
-    room.update!(status: RoomStatus::Credits)
+    moved = transition_room(room, from: ENDGAME_PHASES, require_game: true) do
+      room.update!(status: RoomStatus::Credits)
+    end
+    return reject_transition(room) unless moved
 
     phases_service = GamePhasesService.new(room)
     status_data = RoomStatusService.new(room).call
@@ -333,7 +363,10 @@ class RoomsController < ApplicationController
   # Transition from Credits back to FinalResults phase
   def show_final_results
     room = Room.find(params[:id])
-    room.update!(status: RoomStatus::FinalResults)
+    moved = transition_room(room, from: ENDGAME_PHASES, require_game: true) do
+      room.update!(status: RoomStatus::FinalResults)
+    end
+    return reject_transition(room) unless moved
 
     phases_service = GamePhasesService.new(room)
     status_data = RoomStatusService.new(room).call
@@ -352,15 +385,22 @@ class RoomsController < ApplicationController
     end
   end
 
-  # Start a new game from Credits - returns to WaitingRoom (creator) or StorySelection (Discord)
+  # Start a new game from FinalResults or Credits. Web rooms return to the
+  # WaitingRoom lobby; Discord activity rooms skip it and go straight to
+  # StorySelection because the player group is already established. The
+  # branch follows the room, not the requester, so the next phase is the same
+  # whichever client presses the button.
   def start_new_game
     room = Room.find(params[:id])
-    room.current_game&.update!(current_game_prompt: nil)
+    next_status = room.is_discord_activity? ? RoomStatus::StorySelection : RoomStatus::WaitingRoom
 
-    if discord_authenticated?
-      # Discord: skip waiting room since the player group is already established
-      room.update!(status: RoomStatus::StorySelection, current_game: nil)
+    moved = transition_room(room, from: ENDGAME_PHASES) do
+      room.current_game&.update!(current_game_prompt: nil)
+      room.update!(status: next_status, current_game: nil)
+    end
+    return reject_transition(room) unless moved
 
+    if room.is_discord_activity?
       status_data = RoomStatusService.new(room).call
       GamePhasesService.new(room).update_room_status_view("rooms/status/story_selection", status_data, true)
 
@@ -372,16 +412,21 @@ class RoomsController < ApplicationController
 
       respond_to do |format|
         format.turbo_stream do
-          render turbo_stream: turbo_stream.action(:navigate, show_room_path)
+          if discord_authenticated?
+            render turbo_stream: turbo_stream.action(:navigate, show_room_path)
+          else
+            render turbo_stream: []
+          end
         end
-        format.html { turbo_nav_or_redirect_to show_room_path }
+        format.html do
+          if can_control_room?(room) && !discord_authenticated?
+            redirect_to room_status_path(room)
+          else
+            turbo_nav_or_redirect_to show_room_path
+          end
+        end
       end
     else
-      room.update!(
-        status: RoomStatus::WaitingRoom,
-        current_game: nil
-      )
-
       # Navigate players to waiting screen
       Turbo::StreamsChannel.broadcast_action_to(
         "rooms:#{room.id}:nav-updates",
@@ -453,25 +498,61 @@ class RoomsController < ApplicationController
     end
   end
 
-  def move_to_next_game_prompt(room, next_game_prompt_id)
+  # Database half of entering a prompt's Answering phase. Call inside a
+  # transition so a failure leaves the previous phase intact; broadcast with
+  # broadcast_game_prompt_started once the transition has committed.
+  def advance_to_game_prompt!(room, next_game_prompt_id)
     User.players.where(room: room).update_all(status: UserStatus::Answering)
-    GamePhasesService.new(room).broadcast_avatar_accolades
-
-    Turbo::StreamsChannel.broadcast_action_to(
-      "rooms:#{room.id}:nav-updates",
-      action: :navigate,
-      target: "/game_prompts/#{next_game_prompt_id}",
-    )
     room.update!(status: RoomStatus::Answering)
     next_game_phase_time = Time.now + room.time_to_answer_seconds + GameConstants::COUNTDOWN_FORGIVENESS_SECONDS
 
     # Start timer for answers
-    job = AnsweringTimesUpJob.set(wait_until: next_game_phase_time).perform_later(room, next_game_prompt_id)
+    job = AnsweringTimesUpJob.set(wait_until: next_game_phase_time).perform_later(room, next_game_prompt_id, room.current_game_id)
     room.current_game.update!(
       current_game_prompt_id: next_game_prompt_id,
       next_game_phase_time: next_game_phase_time,
       answering_timer_job_id: job.job_id
     )
+  end
+
+  def broadcast_game_prompt_started(room, game_prompt_id)
+    GamePhasesService.new(room).broadcast_avatar_accolades
+
+    Turbo::StreamsChannel.broadcast_action_to(
+      "rooms:#{room.id}:nav-updates",
+      action: :navigate,
+      target: "/game_prompts/#{game_prompt_id}",
+    )
+  end
+
+  # Applies the block's writes under the room row lock, but only when the
+  # freshly reloaded room is in one of the `from` phases (and, with
+  # require_game, still has a current game). Any exception rolls back every
+  # write so the previous phase stays intact. Returns true once applied.
+  def transition_room(room, from:, require_game: false)
+    applied = false
+    room.with_lock do
+      next unless room.status.in?(Array(from))
+      next if require_game && room.current_game.nil?
+
+      yield
+      applied = true
+    end
+    applied
+  end
+
+  # Response for a transition the room's current phase does not allow, such
+  # as a repeated click or a stale page. Nothing was changed, so send the
+  # requester to wherever the room actually is.
+  def reject_transition(room)
+    room.reload
+    flash[:alert] = "That action is no longer available."
+    path = if @current_user&.creator?
+      room_status_path(room)
+    else
+      path_for_current_phase(room, @current_user)
+    end
+    turbo_nav_or_redirect_to path
   end
 
   def current_user
@@ -489,7 +570,7 @@ class RoomsController < ApplicationController
       # Select a random unchosen prompt associated with this story
       available = StoryPrompt.where(blank: blank).where.not(id: selected_prompts)
       if available.empty?
-        raise "No prompts available for blank #{blank.id} (tags: #{blank.tags}) in story #{story.id}"
+        raise TransitionFailed, "No prompts available for blank #{blank.id} (tags: #{blank.tags}) in story #{story.id}"
       end
       story_prompt = available.sample
       selected_prompts << story_prompt.prompt_id

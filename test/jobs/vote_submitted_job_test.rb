@@ -1,6 +1,8 @@
 require "test_helper"
+require_relative "phase_interleaving_helper"
 
 class VoteSubmittedJobTest < ActiveSupport::TestCase
+  include PhaseInterleavingHelper
   def setup
     suffix = SecureRandom.hex(4)
 
@@ -25,6 +27,19 @@ class VoteSubmittedJobTest < ActiveSupport::TestCase
 
     @answer1 = Answer.create!(game_prompt: @game_prompt, game: @game, user: @user1, text: "alpha")
     @answer2 = Answer.create!(game_prompt: @game_prompt, game: @game, user: @user2, text: "bravo")
+  end
+
+  test "a new prompt during vote processing cannot be overwritten by a stale vote" do
+    next_blank = Blank.create!(story: @story, tags: "adj")
+    next_prompt = Prompt.create!(description: "VSJ next #{SecureRandom.hex(4)}", tags: "adj", creator: @editor)
+    next_game_prompt = GamePrompt.create!(game: @game, prompt: next_prompt, blank: next_blank, order: 1)
+    vote = Vote.create!(user: @user1, answer: @answer2, game: @game, game_prompt: @game_prompt)
+
+    assert_transition_waits_for_status_write(
+      record: vote, job: VoteSubmittedJob,
+      transition_status: RoomStatus::Answering, user_status: UserStatus::Answering,
+      next_prompt: next_game_prompt
+    )
   end
 
   test "returns early when room status is not Voting" do
@@ -129,18 +144,14 @@ class VoteSubmittedJobTest < ActiveSupport::TestCase
     assert_not move_called
   end
 
-  test "SelectWinnerService is called before move_to_results when all players voted" do
+  test "selects the winner as part of the Results transition when all players voted" do
     @user1.update!(status: UserStatus::Voted)
     vote = Vote.create!(user: @user2, answer: @answer1, game: @game, game_prompt: @game_prompt)
 
-    call_order = []
-    SelectWinnerService.stub_any_instance(:call, proc { call_order << :select_winner }) do
-      GamePhasesService.stub_any_instance(:move_to_results, proc { call_order << :move_to_results }) do
-        VoteSubmittedJob.perform_now(vote)
-      end
-    end
+    VoteSubmittedJob.perform_now(vote)
 
-    assert_equal [ :select_winner, :move_to_results ], call_order
+    assert_equal RoomStatus::Results, @room.reload.status
+    assert Answer.where(game_prompt: @game_prompt, won: true).exists?
   end
 
   test "ranked voting with max_ranks exceeding available answers uses answers_count as required_ranks" do
