@@ -109,20 +109,64 @@ module Discord
       nil
     end
 
+    # Serialize player selection within a room so role, name and avatar are
+    # chosen from the latest committed users. A conflicting insert can still
+    # race with another writer, so retry with a fresh selection.
     def find_or_create_discord_player(room, discord_user)
-      existing = User.find_by(discord_id: discord_user["id"], room_id: room.id)
-      return existing if existing
+      attempts = 0
+      begin
+        room.with_lock do
+          existing = User.find_by(discord_id: discord_user["id"], room_id: room.id)
+          return existing if existing
 
-      player_count = User.players.where(room_id: room.id).count
-      role = player_count == 0 ? User::NAVIGATOR : User::PLAYER
+          player_count = User.players.where(room_id: room.id).count
+          role = player_count == 0 ? User::NAVIGATOR : User::PLAYER
 
-      User.create!(
-        name: discord_user["global_name"].presence || discord_user["username"],
-        room_id: room.id,
-        role: role,
-        discord_id: discord_user["id"],
-        discord_username: discord_user["username"]
-      )
+          player = User.create!(
+            name: available_discord_name(room, discord_user),
+            room_id: room.id,
+            role: role,
+            discord_id: discord_user["id"],
+            discord_username: discord_user["username"]
+          )
+          settle_navigator(room, player)
+        end
+      rescue ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid => error
+        existing = User.find_by(discord_id: discord_user["id"], room_id: room.id)
+        return existing if existing
+
+        if error.is_a?(ActiveRecord::RecordInvalid)
+          conflicts = error.record.errors.details.values.flatten.any? { |detail| detail[:error] == :taken }
+          raise unless conflicts
+        end
+
+        attempts += 1
+        retry if attempts < User::AVATARS.size
+        raise
+      end
+    end
+
+    def available_discord_name(room, discord_user)
+      base = (discord_user["global_name"].presence || discord_user["username"]).to_s.first(32)
+      return base unless User.exists?(room_id: room.id, name: base)
+
+      suffix = 2
+      loop do
+        ending = "-#{suffix}"
+        candidate = "#{base.first(32 - ending.length)}#{ending}"
+        return candidate unless User.exists?(room_id: room.id, name: candidate)
+        suffix += 1
+      end
+    end
+
+    # Two players who join an empty room simultaneously both see zero players
+    # and claim Navigator. Keep only the earliest one.
+    def settle_navigator(room, player)
+      return player unless player.navigator?
+
+      earlier_navigator = User.where(room_id: room.id, role: User::NAVIGATOR).where("id < ?", player.id).exists?
+      player.update!(role: User::PLAYER) if earlier_navigator
+      player
     end
 
     def find_or_create_room_creator(room)
@@ -138,12 +182,30 @@ module Discord
       room = Room.find_by(discord_instance_id: instance_id)
       return room if room
 
-      Room.create!(
-        code: Room.generate_unique_code,
-        discord_instance_id: instance_id,
-        discord_channel_id: channel_id,
-        is_discord_activity: true
-      )
+      # Create the room and its creator atomically so a launch that finds the
+      # room never races another launch into creating a second creator.
+      attempts = 0
+      begin
+        Room.transaction do
+          room = Room.create!(
+            code: Room.generate_unique_code,
+            discord_instance_id: instance_id,
+            discord_channel_id: channel_id,
+            is_discord_activity: true
+          )
+          find_or_create_room_creator(room)
+          room
+        end
+      rescue ActiveRecord::RecordNotUnique
+        existing = Room.find_by(discord_instance_id: instance_id)
+        return existing if existing
+
+        # A different instance won the code. Generate another code in a new
+        # transaction; the failed insert rolled back this transaction.
+        attempts += 1
+        retry if attempts < 10
+        raise
+      end
     end
   end
 end
