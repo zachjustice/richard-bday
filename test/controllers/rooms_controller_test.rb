@@ -593,6 +593,50 @@ class RoomsControllerTest < ActionDispatch::IntegrationTest
   end
 
   # End of tests for RoomsController#status authorization
+
+  #################################################
+  # Per-game scoring rules and when settings take effect
+  #################################################
+
+  test "start saves the chosen voting style on the new game" do
+    post start_room_path(@room), params: { story: @story.id, room: { voting_style: "ranked_top_3" } }
+
+    game = @room.reload.current_game
+    assert_equal "ranked_top_3", game.voting_style
+  end
+
+  test "changing the room voting style mid-game leaves the running game's rules alone" do
+    post start_room_path(@room), params: { story: @story.id, room: { voting_style: "ranked_top_3" } }
+    game = @room.reload.current_game
+
+    patch update_room_settings_path(@room), params: { room: { voting_style: "vote_once" } }, as: :turbo_stream
+
+    assert_equal "vote_once", @room.reload.voting_style
+    assert_equal "ranked_top_3", game.reload.voting_style
+  end
+
+  test "changing timers keeps the active phase deadline" do
+    post start_room_path(@room), params: { story: @story.id }
+    game = @room.reload.current_game
+    deadline = game.next_game_phase_time
+    assert deadline
+
+    patch update_room_settings_path(@room),
+      params: { room: { time_to_answer_seconds: 600, time_to_vote_seconds: 600 } },
+      as: :turbo_stream
+
+    assert_equal 600, @room.reload.time_to_answer_seconds
+    assert_equal deadline.to_i, game.reload.next_game_phase_time.to_i
+  end
+
+  test "settings form says when timer and smoothing changes take effect" do
+    patch update_room_settings_path(@room), params: { room: { smooth_answers: "1" } }, as: :turbo_stream
+
+    assert_response :success
+    assert_includes response.body, "Timer changes start with the next answering or voting phase"
+    assert_includes response.body, "A timer that is already running keeps its deadline"
+    assert_includes response.body, "Changes apply to winners picked after you save"
+  end
 end
 
 class RoomsControllerCrossRoomAndNavigationTest < ActionDispatch::IntegrationTest

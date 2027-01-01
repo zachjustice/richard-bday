@@ -2,13 +2,9 @@ class Room < ApplicationRecord
   MIN_WAITING_TIME_SECONDS = 30
   MAX_WAITING_TIME_SECONDS = 20.minutes.to_i
 
-  VOTING_STYLES = %w[vote_once ranked_top_3].freeze
-
-  # Default configs for each voting style
-  VOTING_STYLE_DEFAULTS = {
-    "vote_once" => {},
-    "ranked_top_3" => { "max_ranks" => 3, "points" => { "1" => 30, "2" => 20, "3" => 10 } }
-  }.freeze
+  # voting_style on a room is the choice for the *next* game. Each Game copies
+  # it when created, so later changes never rescore earlier games.
+  include VotingRules
 
   validates :code, presence: true
   validates :time_to_answer_seconds, numericality: {
@@ -23,7 +19,6 @@ class Room < ApplicationRecord
     less_than_or_equal_to: MAX_WAITING_TIME_SECONDS,
     message: "must be between 30 and #{MAX_WAITING_TIME_SECONDS} seconds"
   }
-  validates :voting_style, inclusion: { in: VOTING_STYLES }
 
   # Technically, the game "belongs" to a "room"
   # but `belongs_to` really means the FK column is on the _this_ model.
@@ -59,28 +54,6 @@ class Room < ApplicationRecord
     status == RoomStatus::Voting &&
       game_id.present? && current_game_id == game_id &&
       current_game&.current_game_prompt_id == game_prompt_id
-  end
-
-  def ranked_voting?
-    voting_style == "ranked_top_3"
-  end
-
-  def vote_once?
-    voting_style == "vote_once"
-  end
-
-  # Get voting config for the current voting style
-  def voting_config
-    VOTING_STYLE_DEFAULTS[voting_style]
-  end
-
-  def max_ranks
-    voting_config["max_ranks"] || 1
-  end
-
-  def points_for_rank(rank)
-    return 1 if vote_once? || rank.nil?
-    voting_config.dig("points", rank.to_s) || 0
   end
 
   def active_audience_count

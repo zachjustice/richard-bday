@@ -298,4 +298,34 @@ class GameTest < ActiveSupport::TestCase
 
     assert_equal AccoladeTags::WINNER, game.accolade_for(users(:one))
   end
+
+  test "new game copies the room's voting style" do
+    suffix = SecureRandom.hex(4)
+    room = Room.create!(code: "vr#{suffix}", voting_style: "ranked_top_3")
+    story = Story.create!(title: "Rules #{suffix}", text: "x", original_text: "x", published: true)
+
+    game = Game.create!(story: story, room: room)
+
+    assert_equal "ranked_top_3", game.voting_style
+    assert game.ranked_voting?
+    assert_equal 30, game.points_for_rank(1)
+  end
+
+  test "changing the room's voting style does not change an existing game" do
+    suffix = SecureRandom.hex(4)
+    room = Room.create!(code: "vc#{suffix}", voting_style: "ranked_top_3")
+    story = Story.create!(title: "Rules #{suffix}", text: "x", original_text: "x", published: true)
+    game = Game.create!(story: story, room: room)
+
+    room.update!(voting_style: "vote_once")
+
+    assert_equal "ranked_top_3", game.reload.voting_style
+    assert_equal 30, game.points_for_rank(1)
+  end
+
+  test "game rejects an unknown voting style" do
+    game = Game.new(story: stories(:one), room: rooms(:one), voting_style: "bogus")
+    assert_not game.valid?
+    assert game.errors[:voting_style].any?
+  end
 end

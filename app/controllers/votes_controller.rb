@@ -4,7 +4,7 @@ class VotesController < ApplicationController
   def create
     if @current_user.audience?
       create_audience_votes
-    elsif @current_room.ranked_voting?
+    elsif @current_room.current_game&.ranked_voting?
       create_ranked_votes
     else
       create_single_vote

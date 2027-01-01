@@ -18,10 +18,10 @@ class VoteSubmittedJob < ApplicationJob
         game&.current_game_prompt_id == vote.game_prompt_id
 
       # Ranked votes only complete the player's turn once every rank is saved.
-      if room.ranked_voting?
+      if game.ranked_voting?
         answers_count = Answer.where(game_prompt_id: vote.game_prompt_id)
           .where.not(user_id: user.id).count
-        required_ranks = [ answers_count, room.max_ranks ].min
+        required_ranks = [ answers_count, game.max_ranks ].min
         submitted_ranks = Vote.where(user_id: user.id, game_prompt_id: vote.game_prompt_id).count
         next if submitted_ranks < required_ranks
       end

@@ -28,13 +28,13 @@ class VoteTest < ActiveSupport::TestCase
   end
 
   test "points returns 1 for vote_once room" do
-    @room.update!(voting_style: "vote_once")
+    @game.update!(voting_style: "vote_once")
     vote = Vote.create!(user: @user1, answer: @answer2, game: @game, game_prompt: @game_prompt)
     assert_equal 1, vote.points
   end
 
   test "points returns rank-based points for ranked_top_3" do
-    @room.update!(voting_style: "ranked_top_3")
+    @game.update!(voting_style: "ranked_top_3")
 
     vote_rank1 = Vote.create!(user: @user1, answer: @answer2, game: @game, game_prompt: @game_prompt, rank: 1)
     assert_equal 30, vote_rank1.points
@@ -44,7 +44,7 @@ class VoteTest < ActiveSupport::TestCase
   end
 
   test "points returns 0 for rank beyond top 3 in ranked_top_3" do
-    @room.update!(voting_style: "ranked_top_3")
+    @game.update!(voting_style: "ranked_top_3")
     vote = Vote.create!(user: @user1, answer: @answer2, game: @game, game_prompt: @game_prompt, rank: 4)
     assert_equal 0, vote.points
   end

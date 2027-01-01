@@ -97,7 +97,7 @@ class VoteSubmittedJobTest < ActiveSupport::TestCase
   end
 
   test "does not mark user as Voted until all ranks submitted for ranked_top_3" do
-    @room.update!(voting_style: "ranked_top_3")
+    @game.update!(voting_style: "ranked_top_3")
     # Add a 3rd user/answer so there are 2 other answers (user1 can vote on answer2 and answer3)
     user3 = User.create!(name: "VS3#{SecureRandom.hex(4)}", room: @room, role: User::PLAYER, status: UserStatus::Voting)
     answer3 = Answer.create!(game_prompt: @game_prompt, game: @game, user: user3, text: "charlie")
@@ -155,7 +155,7 @@ class VoteSubmittedJobTest < ActiveSupport::TestCase
   end
 
   test "ranked voting with max_ranks exceeding available answers uses answers_count as required_ranks" do
-    @room.update!(voting_style: "ranked_top_3")
+    @game.update!(voting_style: "ranked_top_3")
     # Only 2 players, so user1 has only 1 other answer to rank
     # max_ranks is 3, answers_count is 1, so required_ranks = min(1, 3) = 1
     # A single vote should mark the user as Voted

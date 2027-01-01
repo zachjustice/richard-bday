@@ -275,4 +275,25 @@ class CreditsServiceTest < ActiveSupport::TestCase
     assert_equal @user_b, result[:slowest_player][:user]
     assert_equal 100, result[:slowest_player][:avg_percentile]
   end
+
+  # --- Scoring rules stay with the game ---
+
+  test "podium for an earlier ranked game is unchanged after the room switches to vote_once" do
+    @game.update!(voting_style: "ranked_top_3")
+    a1 = Answer.create!(game_prompt: @gp1, game: @game, user: @user_a, text: "x")
+    a2 = Answer.create!(game_prompt: @gp1, game: @game, user: @user_b, text: "y")
+    Vote.create!(user: @user_c, answer: a1, game: @game, game_prompt: @gp1, rank: 1)
+    Vote.create!(user: @user_c, answer: a2, game: @game, game_prompt: @gp1, rank: 2)
+
+    before = CreditsService.new(@game).call[:podium].map { |e| [ e[:user].id, e[:points] ] }
+    assert_equal [ [ @user_a.id, 30 ], [ @user_b.id, 20 ] ], before
+
+    # The room picks a different voting style and starts a new game.
+    @room.update!(voting_style: "vote_once")
+    new_game = Game.create!(story: @story, room: @room)
+    assert_equal "vote_once", new_game.voting_style
+
+    after = CreditsService.new(@game.reload).call[:podium].map { |e| [ e[:user].id, e[:points] ] }
+    assert_equal before, after
+  end
 end

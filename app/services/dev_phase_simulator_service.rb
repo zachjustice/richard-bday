@@ -210,8 +210,8 @@ class DevPhaseSimulatorService
       other_answers = answers.reject { |a| a.user_id == player.id }
       next if other_answers.empty?
 
-      if @room.ranked_voting?
-        other_answers.first(@room.max_ranks).each_with_index do |answer, idx|
+      if game.ranked_voting?
+        other_answers.first(game.max_ranks).each_with_index do |answer, idx|
           records << vote_attrs(player.id, answer.id, game.id, game_prompt.id, idx + 1, "player", now)
         end
       else
