@@ -88,4 +88,61 @@ class StoryTest < ActiveSupport::TestCase
     assert_includes story.genres, genre1
     assert_includes story.genres, genre2
   end
+
+  # Playability (issue #65)
+  test "fixture story is playable" do
+    assert @published_story.playable?
+  end
+
+  test "a story without blanks is not playable" do
+    story = Story.create!(title: "Empty #{SecureRandom.hex(4)}", text: "No blanks here.", original_text: "x")
+
+    assert_equal [ "Story has no blanks" ], story.playability_errors
+  end
+
+  test "placeholders must match the story's blanks" do
+    story = Story.create!(title: "Mismatch #{SecureRandom.hex(4)}", text: "draft", original_text: "x")
+    placed = Blank.create!(story: story, tags: "noun")
+    unplaced = Blank.create!(story: story, tags: "noun")
+    foreign = blanks(:three)
+    [ placed, unplaced ].each_with_index do |blank, i|
+      StoryPrompt.create!(story: story, blank: blank, prompt: Prompt.create!(description: "P#{i} #{story.title}", tags: "noun", creator: @editor_one))
+    end
+    story.update!(text: "The {#{placed.id}} met the {#{foreign.id}} and the {999999}.")
+
+    errors = story.playability_errors
+    assert_includes errors, "Text references blanks that do not exist: {#{foreign.id}}, {999999}"
+    assert_includes errors, "Blanks missing from the text: {#{unplaced.id}}"
+  end
+
+  test "every blank needs prompt choices" do
+    story = Story.create!(title: "NoChoice #{SecureRandom.hex(4)}", text: "draft", original_text: "x")
+    blank = Blank.create!(story: story, tags: "noun")
+    story.update!(text: "A {#{blank.id}}.")
+
+    assert_equal [ "Blanks without prompt choices: {#{blank.id}}" ], story.playability_errors
+  end
+
+  test "blanks that only share one prompt are not playable" do
+    story = Story.create!(title: "Shared #{SecureRandom.hex(4)}", text: "draft", original_text: "x")
+    first = Blank.create!(story: story, tags: "noun")
+    second = Blank.create!(story: story, tags: "noun")
+    StoryPrompt.create!(story: story, blank: first, prompt: prompts(:one))
+    StoryPrompt.create!(story: story, blank: second, prompt: prompts(:one))
+    story.update!(text: "A {#{first.id}} and a {#{second.id}}.")
+
+    assert_equal 1, story.playability_errors.size
+    assert_match(/Not enough distinct prompt choices/, story.playability_errors.first)
+  end
+
+  test "drafts save while incomplete; the publication context rejects them" do
+    story = Story.create!(title: "Draft #{SecureRandom.hex(4)}", text: "A {424242}.", original_text: "x")
+    assert story.update(text: "Still {1} broken")
+
+    story.published = true
+    assert story.publication_check_needed?
+    assert_not story.save(context: :publication)
+    assert_includes story.errors[:base], "Can't publish: Story has no blanks"
+    assert_not story.reload.published?
+  end
 end

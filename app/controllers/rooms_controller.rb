@@ -58,11 +58,16 @@ class RoomsController < ApplicationController
           room.update!(voting_style: params[:room][:voting_style])
         end
 
+        # Check the whole story before writing anything, so an unplayable
+        # story never leaves a partial game behind.
+        raise TransitionFailed, "this story is not published" unless story.published?
+        problems = story.playability_errors
+        raise TransitionFailed, problems.to_sentence if problems.any?
+
         game = Game.new(story: story, room: room)
         raise TransitionFailed, game.errors.full_messages.to_sentence unless game.save
 
         first_game_prompt_id = create_game_prompts(story, game).first&.id
-        raise TransitionFailed, "this story has no blanks" unless first_game_prompt_id
 
         room.update!(current_game: game)
         advance_to_game_prompt!(room, first_game_prompt_id)
@@ -568,25 +573,20 @@ class RoomsController < ApplicationController
     params.expect(room: [ :code ])
   end
 
+  # Gives every blank a distinct prompt (blanks may share prompt choices).
+  # Raises TransitionFailed, rolling back the game, if no allocation exists.
   def create_game_prompts(story, game)
-    blanks = Blank.where(story_id: story.id)
-    selected_prompts = []
-    game_prompts = blanks.map.with_index do |blank, order|
-      # Select a random unchosen prompt associated with this story
-      available = StoryPrompt.where(blank: blank).where.not(id: selected_prompts)
-      if available.empty?
-        raise TransitionFailed, "No prompts available for blank #{blank.id} (tags: #{blank.tags}) in story #{story.id}"
-      end
-      story_prompt = available.sample
-      selected_prompts << story_prompt.prompt_id
+    allocation = StoryPromptAllocator.new(story).call
+    raise TransitionFailed, "not enough distinct prompt choices for every blank" unless allocation
+
+    story.blanks.order(:id).map.with_index do |blank, order|
       GamePrompt.create!(
         game: game,
-        prompt: story_prompt.prompt,
+        prompt_id: allocation.fetch(blank.id),
         blank: blank,
         order: order
       )
     end
-    game_prompts
   end
 
   def settings_params

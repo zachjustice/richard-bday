@@ -34,7 +34,7 @@ class StoriesController < ApplicationController
     @story = Story.new(story_params)
     @story.author = current_editor
 
-    if @story.save
+    if save_story
       redirect_to story_path(@story)
     else
       @genres = Genre.all.order(:name)
@@ -54,7 +54,13 @@ class StoriesController < ApplicationController
 
     @genres = Genre.all.order(:name)
 
-    if @story.update(story_params)
+    # genre_ids= writes immediately, so roll it back if the save fails.
+    saved = Story.transaction do
+      @story.assign_attributes(story_params)
+      save_story || raise(ActiveRecord::Rollback)
+    end
+
+    if saved
       respond_to do |format|
         format.html {
           redirect_to edit_story_path(@story), notice: "Story updated successfully"
@@ -73,7 +79,10 @@ class StoriesController < ApplicationController
       end
     else
       respond_to do |format|
-        format.html { render :edit, status: :unprocessable_entity }
+        format.html do
+          @blanks = @story.blanks.includes(prompts: :creator).order(:id)
+          render :edit, status: :unprocessable_entity
+        end
         format.turbo_stream do
           render turbo_stream: turbo_stream.update(
             "story_form",
@@ -106,6 +115,16 @@ class StoriesController < ApplicationController
   end
 
   private
+
+  # Publishing, or changing the text of a published story, requires the
+  # story to be playable. Drafts save without that check.
+  def save_story
+    if @story.publication_check_needed?
+      @story.save(context: :publication)
+    else
+      @story.save
+    end
+  end
 
   def set_story
     @story = Story.visible_to(current_editor).find_by(id: params[:id])
