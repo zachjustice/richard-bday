@@ -52,7 +52,9 @@ class RoomStatusServiceTest < ActiveSupport::TestCase
     SelectWinnerService.new(@game_prompt, @room).call
     result = RoomStatusService.new(@room).call
 
-    assert_includes [ @answer1, @answer2 ], result[:winner]
+    assert_equal @answer1, result[:winner]
+    assert_equal [ @answer1, @answer2 ], result[:winners]
+    assert_equal [ @answer1, @answer2, @answer3 ], result[:answers_sorted_by_votes]
     assert_equal 1, Answer.where(game_prompt: @game_prompt, won: true).count
   end
 
@@ -66,13 +68,14 @@ class RoomStatusServiceTest < ActiveSupport::TestCase
     assert_equal @answer2, result[:winner]
   end
 
-  test "picks a random answer as winner when no votes exist but answers do" do
+  test "picks the earliest answer as winner when no votes exist but answers do" do
     SelectWinnerService.new(@game_prompt, @room).call
     result = RoomStatusService.new(@room).call
 
     winner = result[:winner]
-    assert_includes [ @answer1, @answer2, @answer3 ], winner
+    assert_equal @answer1, winner
     assert winner.reload.won
+    assert_not result[:missing_winner]
   end
 
   test "creates default poop answer when no answers and no votes exist" do
@@ -167,6 +170,41 @@ class RoomStatusServiceTest < ActiveSupport::TestCase
 
     assert_equal @answer2, result[:audience_favorite]
   end
+
+  test "tie group always contains the persisted winner" do
+    # The saved winner trails on points (for example a late vote): the header
+    # must still describe a group that includes the Champion.
+    @answer3.update!(won: true)
+    Vote.create!(user: @player2, answer: @answer1, game: @game, game_prompt: @game_prompt)
+
+    result = RoomStatusService.new(@room).call
+
+    assert_equal @answer3, result[:winner]
+    assert_equal @answer3, result[:winners].first
+    assert_equal @answer3, result[:answers_sorted_by_votes].first
+  end
+
+  test "flags a missing winner" do
+    Vote.create!(user: @player2, answer: @answer1, game: @game, game_prompt: @game_prompt)
+
+    result = RoomStatusService.new(@room).call
+
+    assert_nil result[:winner]
+    assert result[:missing_winner]
+  end
+
+  test "audience ties resolve to the earliest answer on every display" do
+    SelectWinnerService.new(@game_prompt, @room).call
+    audience_user = User.create!(name: "AUD#{SecureRandom.hex(4)}", room: @room, role: User::AUDIENCE)
+    # Votes for the later answer are cast first, so "first seen" would pick it.
+    Vote.create!(user: audience_user, answer: @answer3, game: @game, game_prompt: @game_prompt, vote_type: "audience")
+    Vote.create!(user: audience_user, answer: @answer2, game: @game, game_prompt: @game_prompt, vote_type: "audience")
+
+    result = RoomStatusService.new(@room).call
+
+    assert_equal @answer2, result[:audience_favorite]
+    assert_equal @player2.id, @game.last_round_accolades[:audience_favorite_user_id]
+  end
 end
 
 class RoomStatusServicePhaseDataTest < ActiveSupport::TestCase
@@ -260,7 +298,6 @@ class RoomStatusServiceFinalResultsTest < ActiveSupport::TestCase
     result = RoomStatusService.new(@room).call
 
     mapping = result[:blank_id_to_answer_text]
-    assert_equal 1, mapping.size
     assert_equal [ "dog", @gp1.id ], mapping["{#{@blank1.id}}"]
   end
 
@@ -288,13 +325,15 @@ class RoomStatusServiceFinalResultsTest < ActiveSupport::TestCase
     assert_equal "adorable puppy", mapping["{#{@blank1.id}}"].first
   end
 
-  test "returns empty mapping when no winning answers exist" do
-    @story.update!(text: "The {#{@blank1.id}} was great.")
+  test "selects missing winners so the final story is complete" do
+    @story.update!(text: "The {#{@blank1.id}} was {#{@blank2.id}}.")
     Answer.create!(game_prompt: @gp1, game: @game, user: @player1, text: "dog", won: false)
 
     result = RoomStatusService.new(@room).call
 
-    assert_equal({}, result[:blank_id_to_answer_text])
-    assert_equal "The {#{@blank1.id}} was great.", result[:story_text]
+    assert_equal [ "dog", @gp1.id ], result[:blank_id_to_answer_text]["{#{@blank1.id}}"]
+    assert_equal [ Answer::DEFAULT_ANSWER, @gp2.id ], result[:blank_id_to_answer_text]["{#{@blank2.id}}"]
+    assert_equal [], result[:missing_blank_ids]
+    assert_equal "The {#{@blank1.id}} was {#{@blank2.id}}.", result[:story_text]
   end
 end

@@ -61,7 +61,8 @@ class CreditsService
     end
 
     # Sort by points descending and take top 3
-    top_users = user_points.sort_by { |_, points| -points }.first(3)
+    # Ties go to the lowest user id so the order is stable across requests.
+    top_users = user_points.sort_by { |user_id, points| [ -points, user_id ] }.first(3)
 
     top_users.map do |user_id, points|
       { user: @users_by_id[user_id], points: points }
@@ -79,7 +80,8 @@ class CreditsService
       kudos_by_user[author_id] += 1
     end
 
-    winner_id, count = kudos_by_user.max_by { |_, c| c }
+    # Ties go to the lowest user id so every request names the same player.
+    winner_id, count = kudos_by_user.min_by { |user_id, c| [ -c, user_id ] }
     { user: @users_by_id[winner_id], count: count }
   end
 

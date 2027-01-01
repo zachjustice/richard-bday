@@ -210,6 +210,20 @@ class CreditsServiceTest < ActiveSupport::TestCase
     assert_equal 2, result[:audience_favorite][:count]
   end
 
+  test "audience_favorite ties resolve to the same player every time" do
+    audience_user = User.create!(name: "AUD#{SecureRandom.hex(4)}", room: @room, role: User::AUDIENCE)
+    first, second = [ @user_a, @user_b ].sort_by(&:id)
+    a_second = Answer.create!(game_prompt: @gp1, game: @game, user: second, text: "x")
+    a_first = Answer.create!(game_prompt: @gp1, game: @game, user: first, text: "y")
+    Vote.create!(user: audience_user, answer: a_second, game: @game, game_prompt: @gp1, vote_type: "audience")
+    Vote.create!(user: audience_user, answer: a_first, game: @game, game_prompt: @gp1, vote_type: "audience")
+
+    result = CreditsService.new(@game).call
+
+    assert_equal first, result[:audience_favorite][:user]
+    assert_equal 1, result[:audience_favorite][:count]
+  end
+
   test "audience_favorite returns nil when no audience votes" do
     Answer.create!(game_prompt: @gp1, game: @game, user: @user_a, text: "x")
 

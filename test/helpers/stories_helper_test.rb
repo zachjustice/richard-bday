@@ -17,4 +17,13 @@ class StoriesHelperTest < ActionView::TestCase
     assert_equal "Dr. Jones said wait...", render_plaintext("{1} Jones said {2}...", answers)
     assert_equal "wait...", render_plaintext("{2}.", { "{2}" => [ "wait...", 2 ] })
   end
+
+  test "renders default-filled blanks without a tooltip link" do
+    answers = { "{1}" => [ "poop", nil ] }
+
+    html = render_story_with_tooltips("A {1} day", answers)
+
+    assert_equal "A poop day", strip_tags(html)
+    assert_no_match(/tooltip/, html)
+  end
 end
