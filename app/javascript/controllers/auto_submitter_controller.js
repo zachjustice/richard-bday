@@ -1,8 +1,11 @@
 import { Controller } from "@hotwired/stimulus"
 import { timerPhase } from "lib/timer_phase"
 
+// Submits the answer form once when the answering countdown reaches zero.
+// A manual submit, blank (or whitespace-only) text and leaving the page all
+// prevent the timed submit, so each page load sends at most one answer.
 export default class extends Controller {
-  static targets = ["display", "container"]
+  static targets = ["display", "container", "form", "text"]
   static values = {
     duration: { type: Number, default: 5 },
     displayAt: { type: String, default: '' }
@@ -13,6 +16,10 @@ export default class extends Controller {
     this.startTime = null
     this.displayAtDate = Date.parse(this.displayAtValue)
     this.lastAnnouncedTime = null
+    this.submitted = false
+
+    this.markSubmitted = () => { this.submitted = true }
+    if (this.hasFormTarget) this.formTarget.addEventListener("submit", this.markSubmitted)
 
     this.createAnnouncer()
     this.start()
@@ -28,13 +35,15 @@ export default class extends Controller {
   }
 
   disconnect() {
+    // Leaving the page stops the countdown without submitting.
     this.stop()
+    if (this.hasFormTarget) this.formTarget.removeEventListener("submit", this.markSubmitted)
     this.announcer?.remove()
   }
 
   start() {
     if (this.animationFrame) return // Already running
-    
+
     this.startTime = Date.now()
     this.animate()
   }
@@ -44,26 +53,26 @@ export default class extends Controller {
       cancelAnimationFrame(this.animationFrame)
       this.animationFrame = null
     }
-
-    // Submit the form when countdown reaches zero
-    this.submitForm()
   }
 
   animate() {
+    this.animationFrame = null
     const elapsed = (Date.now() - this.startTime) / 1000
     this.timeRemaining = Math.max(0, this.durationValue - elapsed)
-    
+
     this.updateColor()
     this.updateDisplay()
-    
+
     if (this.timeRemaining > 0) {
       this.animationFrame = requestAnimationFrame(() => this.animate())
     } else {
-      this.stop()
+      this.submitForm()
     }
   }
 
   updateDisplay() {
+    if (!this.hasContainerTarget || !this.hasDisplayTarget) return
+
     if (Date.now() > this.displayAtDate && this.containerTarget.classList.contains("hidden")) {
       this.containerTarget.classList.remove("hidden")
     }
@@ -94,17 +103,10 @@ export default class extends Controller {
   }
 
   submitForm() {
-    // Find the answer form - it's a sibling of the auto-submitter element
-    const form = this.element.closest('.answer-form-section')?.querySelector('.answer-form')
+    if (this.submitted || !this.hasFormTarget || !this.hasTextTarget) return
+    if (this.textTarget.value.trim().length === 0) return
 
-    if (form) {
-      // Check if there's text in the answer field before submitting
-      const textArea = form.querySelector('textarea[name="text"]')
-
-      // Only submit if there's some text (even whitespace counts as something)
-      if (textArea && textArea.value.trim().length > 0) {
-        form.requestSubmit()
-      }
-    }
+    this.submitted = true
+    this.formTarget.requestSubmit()
   }
 }
