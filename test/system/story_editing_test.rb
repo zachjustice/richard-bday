@@ -244,7 +244,75 @@ class StoryEditingTest < ApplicationSystemTestCase
     end
   end
 
+  # --- Local drafts ---
+
+  test "creating a blank keeps the unsaved story draft" do
+    visit edit_story_path(@story)
+    assert_selector "[data-controller~='story-editor']"
+
+    fill_in "Story Text (with blanks)", with: "Unsaved draft text"
+    clear_field_with_input_event("story[original_text]")
+
+    click_button "+ Add Blank"
+    wait_for_page_ready(controller: "blank-form")
+    fill_in "Tags (comma-separated)", with: "animal,noun"
+    assert_selector ".prompt-checkbox", wait: 5
+    first(".prompt-checkbox input[type='checkbox']").check
+    click_button "Create Blank"
+    assert_text "Successfully created Blank", wait: 5
+
+    assert_equal "Unsaved draft text", stored_draft&.dig("text")
+
+    visit edit_story_path(@story)
+    assert_field "Story Text (with blanks)", with: "Unsaved draft text"
+    assert_field "Original Text (for reference)", with: ""
+  end
+
+  test "failed story save keeps the draft including cleared fields" do
+    visit edit_story_path(@story)
+    assert_selector "[data-controller~='story-editor']"
+
+    page.execute_script("document.querySelector('input[name=\"story[title]\"]').removeAttribute('required')")
+    fill_in "Story Text (with blanks)", with: "Draft after failed save"
+    clear_field_with_input_event("story[title]")
+    click_button "Update Story"
+    assert_text "Please fix the following errors", wait: 5
+
+    assert_equal "", stored_draft&.dig("title")
+
+    visit edit_story_path(@story)
+    assert_field "Story Title", with: ""
+    assert_field "Story Text (with blanks)", with: "Draft after failed save"
+  end
+
+  test "successful story save clears the draft" do
+    visit edit_story_path(@story)
+    assert_selector "[data-controller~='story-editor']"
+
+    fill_in "Story Title", with: "Saved Title"
+    assert stored_draft
+
+    click_button "Update Story"
+    assert_text "Story updated successfully", wait: 5
+
+    assert_nil stored_draft
+  end
+
   private
+
+  # Cuprite does not emit an input event when filling a field with "".
+  def clear_field_with_input_event(name)
+    page.execute_script(<<~JS, name)
+      var el = document.querySelector('[name="' + arguments[0] + '"]');
+      el.value = '';
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    JS
+  end
+
+  def stored_draft
+    json = page.evaluate_script("localStorage.getItem('blanksies-draft-story-#{@story.id}')")
+    json && JSON.parse(json)
+  end
 
   def sign_in_as_editor
     editor = editors(:one)

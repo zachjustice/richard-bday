@@ -75,11 +75,12 @@ class StoriesController < ApplicationController
       respond_to do |format|
         format.html { render :edit, status: :unprocessable_entity }
         format.turbo_stream do
+          # 422 lets the client treat this as a failed save and keep its draft.
           render turbo_stream: turbo_stream.update(
             "story_form",
             partial: "stories/form",
             locals: { story: @story }
-          )
+          ), status: :unprocessable_entity
         end
       end
     end

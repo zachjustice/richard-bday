@@ -108,6 +108,17 @@ class StoriesControllerTest < ActionDispatch::IntegrationTest
     assert_equal "Updated Title", @published_story.title
   end
 
+  test "failed turbo stream update responds unprocessable so drafts survive" do
+    sign_in_as_editor(@editor_session_one)
+    patch story_path(@published_story),
+      params: { story: { title: "" } },
+      as: :turbo_stream
+
+    assert_response :unprocessable_entity
+    assert_equal Mime[:turbo_stream], response.media_type
+    assert_includes response.body, "Please fix the following errors"
+  end
+
   test "update redirects non-owner" do
     sign_in_as_editor(@editor_session_two)
     original_title = @published_story.title
