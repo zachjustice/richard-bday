@@ -9,8 +9,9 @@ servers:
   web:
     - 174.138.60.116
   # To offload jobs to a dedicated container (or host), uncomment this role.
-  # Then also flip `SOLID_QUEUE_IN_PUMA` to false below so jobs only run here,
-  # not inside the web container's Puma master. Worth doing once the web tier
+  # Remove SOLID_QUEUE_IN_PUMA below because even "false" enables the worker.
+  # Update .kamal/hooks/post-deploy and its test when restoring the job role.
+  # Consider a dedicated worker once the web tier
   # is busy enough that sharing CPU/RAM with the job supervisor causes latency,
   # or once you scale to a second host and want jobs on their own machine.
   # job:

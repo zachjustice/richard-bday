@@ -45,6 +45,24 @@ gem install kamal
 kamal deploy
 ```
 
+### Retiring standalone workers
+
+Solid Queue runs inside the web container. Kamal stops managing a role when
+it leaves `config/deploy.yml`. A surviving `job` container can take work from
+the shared queue and broadcast obsolete game screens. The post-deploy hook
+reports any running Blanksies `job` containers on the deployment host. A
+failed check leaves the deployed web release running.
+
+1. Check `bin/kamal app version` and verify the current web container has a
+   healthy Solid Queue worker in its logs. Inspect the reported container's
+   image and role and confirm it belongs to the retired deployment.
+2. During a quiet period, gracefully stop only the confirmed obsolete
+   container with `bin/kamal server exec 'docker stop --timeout 60 CONTAINER_NAME'`.
+   Keep the shared storage volume intact.
+3. Run `.kamal/hooks/post-deploy` again. In a game, check that the host's
+   accessible answer and vote totals follow the player checkmarks and that
+   voting starts with the configured voting time.
+
 ### Editor Management
 ```bash
 # Invite a new editor by email (sends invitation email)
@@ -79,7 +97,9 @@ the droplet is sized up:
 
 - `config/deploy.yml` — Bump up `WEB_CONCURRENCY: 0` (Puma single mode), `JOB_CONCURRENCY: 1`,
   `RAILS_MAX_THREADS: 4`. The commented-out `job:` role can be enabled for a dedicated
-  jobs container (also flip `SOLID_QUEUE_IN_PUMA` to false in that case).
+  jobs container. Remove `SOLID_QUEUE_IN_PUMA` from the web environment first.
+  Puma checks whether the variable is set, so even the string `"false"` enables
+  the worker. Update the retired-role check in `.kamal/hooks/post-deploy` and its test.
 - `config/queue.yml` — Solid Queue workers run with `threads: 2`. Bump back to 3+ when
   RAM allows.
 - `config/recurring.yml` — recurring jobs are disabled in production to avoid spawning

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Kamal only manages configured roles. An old job container can still claim
+# Solid Queue jobs from the same SQLite volume as the current web release.
+# Send a single command line because SSHKit inserts semicolons at line breaks.
+exec bin/kamal server exec \
+  'workers=$(docker ps --filter label=service=richard_bday --filter label=role=job --format "{{.Names}}") || exit 1;' \
+  'if [ -n "$workers" ]; then' \
+    'echo "Retired Solid Queue containers still running. See README for retirement steps." >&2;' \
+    'echo "$workers" >&2;' \
+    'exit 1;' \
+  'fi'
