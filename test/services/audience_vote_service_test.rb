@@ -2,6 +2,8 @@ require "test_helper"
 require "minitest/mock"
 
 class AudienceVoteServiceTest < ActiveSupport::TestCase
+  include ActiveJob::TestHelper
+
   def setup
     suffix = SecureRandom.hex(4)
 
@@ -162,5 +164,50 @@ class AudienceVoteServiceTest < ActiveSupport::TestCase
 
     assert_kind_of AudienceVoteService::Success, result
     assert_equal 3, Vote.where(user: @audience, game_prompt: @game_prompt).count
+  end
+
+  test "failed kudos are retryable and repeated retries count at most five kudos once" do
+    kudos = { @answer1.id.to_s => "3", @answer2.id.to_s => "2" }
+    build = -> { AudienceVoteService.new(user: @audience, game_prompt_id: @game_prompt.id, kudos_params: kudos, room: @room) }
+
+    Vote.stub(:create!, ->(*) { raise ActiveRecord::StatementInvalid, "database is locked" }) do
+      failed = build.call.call
+      assert_kind_of AudienceVoteService::Failure, failed
+      assert failed.retryable
+      refute failed.already_counted
+      assert_equal AudienceVoteService::RETRY_MESSAGE, failed.error
+    end
+    assert_equal 0, Vote.where(user: @audience, game_prompt: @game_prompt).count
+
+    assert_kind_of AudienceVoteService::Success, build.call.call
+
+    3.times do
+      repeat = build.call.call
+      assert_kind_of AudienceVoteService::Failure, repeat
+      assert repeat.already_counted
+      refute repeat.retryable
+    end
+
+    assert_equal Vote::MAX_AUDIENCE_KUDOS, Vote.where(user: @audience, game_prompt: @game_prompt).count
+  end
+
+  test "audience kudos never change player scores or statuses" do
+    player_vote = Vote.create!(answer: @answer1, user: @player2, game: @game, game_prompt: @game_prompt, vote_type: "player")
+    @player1.update!(status: UserStatus::Voting)
+    @room.update!(status: RoomStatus::Results)
+    before = RoomStatusService.new(@room).call[:points_by_answer]
+
+    perform_enqueued_jobs do
+      AudienceVoteService.new(
+        user: @audience, game_prompt_id: @game_prompt.id,
+        kudos_params: { @answer2.id.to_s => "5" }, room: @room
+      ).call
+    end
+
+    assert_equal 5, Vote.by_audience.where(user: @audience).count
+    assert Vote.by_audience.where(user: @audience).all? { |v| v.points.zero? }
+    assert_equal before, RoomStatusService.new(@room).call[:points_by_answer]
+    assert_equal [ player_vote.id ], Vote.by_players.where(game_prompt: @game_prompt).pluck(:id)
+    assert_equal UserStatus::Voting, @player1.reload.status
   end
 end

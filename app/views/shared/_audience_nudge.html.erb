@@ -1,7 +1,12 @@
+<% final = local_assigns.fetch(:final, false) %>
 <div class="p-3 mb-4 rounded-xl bg-accent-yellow/20 border-2 border-accent-yellow/40 text-center font-bold text-ink animate-bouncy relative"
      data-controller="dismissable"
      data-action="keydown.esc@window->dismissable#dismiss">
-  The next round started — submit your kudos when ready!
+  <% if final %>
+    That was the final round — send your kudos or skip ahead to the story!
+  <% else %>
+    The next round started — submit your kudos when ready!
+  <% end %>
   <button type="button"
           class="absolute top-2 right-3 text-ink/40 hover:text-ink/70 text-xl leading-none cursor-pointer"
           data-action="click->dismissable#dismiss"

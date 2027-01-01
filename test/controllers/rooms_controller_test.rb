@@ -222,6 +222,32 @@ class RoomsControllerTest < ActionDispatch::IntegrationTest
     assert_equal RoomStatus::FinalResults, @room.status
   end
 
+  test "next nudges late audience voters on regular and final rounds" do
+    post start_room_path(@room), params: { story: @story.id }
+    stream = "rooms:#{@room.id}:audience-nudge"
+    nudges = []
+    # Record the nudge directly: other tests replace broadcast_action_to with a
+    # no-op, which would hide it from Action Cable's captured broadcasts.
+    record = ->(name, **options) { nudges << options[:html] if name == stream }
+    advance = lambda do
+      @room.update!(status: RoomStatus::Results)
+      Turbo::StreamsChannel.stub(:broadcast_update_to, record) do
+        post next_room_path(@room), params: { game_prompt_id: @room.reload.current_game.current_game_prompt_id }
+      end
+      @room.reload
+    end
+
+    advance.call
+    assert_equal RoomStatus::Answering, @room.status, "fixture story needs at least two rounds"
+    assert_equal 1, nudges.size
+    assert_includes nudges.last, "The next round started"
+
+    advance.call while @room.status == RoomStatus::Answering
+    assert_equal RoomStatus::FinalResults, @room.status
+    assert_includes nudges.last, "That was the final round"
+    assert_equal 1, nudges.count { |html| html.include?("That was the final round") }
+  end
+
   test "next should redirect creator to room status page" do
     post start_room_path(@room), params: { story: @story.id }
     @room.reload

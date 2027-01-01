@@ -1,4 +1,5 @@
 require "test_helper"
+require "minitest/mock"
 require "minitest/stub_any_instance"
 
 class VotesControllerTest < ActionDispatch::IntegrationTest
@@ -353,5 +354,40 @@ class AudienceVotesControllerTest < ActionDispatch::IntegrationTest
       }
     end
     assert_response :redirect
+  end
+
+  test "audience kudos that fail to save send the voter back to the same round to retry" do
+    @room.update!(status: RoomStatus::Results)
+    kudos = { @answer1.id.to_s => "3", @answer2.id.to_s => "2" }
+
+    Vote.stub(:create!, ->(*) { raise ActiveRecord::StatementInvalid, "database is locked" }) do
+      assert_no_difference("Vote.count") do
+        post "/vote", params: { game_prompt_id: @game_prompt.id, kudos: kudos }
+      end
+    end
+    assert_redirected_to game_prompt_voting_path(@game_prompt)
+    assert_equal AudienceVoteService::RETRY_MESSAGE, flash[:alert]
+
+    follow_redirect!
+    assert_response :success
+    assert_select "[role=alert]", text: AudienceVoteService::RETRY_MESSAGE
+
+    assert_difference("Vote.by_audience.count", 5) do
+      post "/vote", params: { game_prompt_id: @game_prompt.id, kudos: kudos }
+    end
+    assert_no_difference("Vote.count") do
+      post "/vote", params: { game_prompt_id: @game_prompt.id, kudos: kudos }
+    end
+    assert_equal "Your kudos for this round were already counted!", flash[:notice]
+    assert_equal 0, Vote.by_players.where(game_prompt: @game_prompt).count
+  end
+
+  test "late audience kudos on the final round still count" do
+    @room.update!(status: RoomStatus::FinalResults)
+
+    assert_difference("Vote.by_audience.count", 2) do
+      post "/vote", params: { game_prompt_id: @game_prompt.id, kudos: { @answer1.id.to_s => "2" } }
+    end
+    assert_redirected_to game_prompt_results_path(@game_prompt)
   end
 end

@@ -24,9 +24,14 @@ class VotesController < ApplicationController
     case result
     in AudienceVoteService::Success
       turbo_nav_or_redirect_to game_prompt_results_path(params[:game_prompt_id])
-    in AudienceVoteService::Failure(error:) if error
-      flash[error.include?("already") ? :notice : :alert] = error
+    in AudienceVoteService::Failure(already_counted: true, error:)
+      flash[:notice] = error
       turbo_nav_or_redirect_to path_for_current_phase(@current_room, @current_user)
+    in AudienceVoteService::Failure(retryable: true, error:)
+      # Return to this round's voting page, even if the room has moved on,
+      # so the kudos can be sent again.
+      flash[:alert] = error
+      turbo_nav_or_redirect_to game_prompt_voting_path(params[:game_prompt_id])
     else
       turbo_nav_or_redirect_to path_for_current_phase(@current_room, @current_user)
     end

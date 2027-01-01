@@ -413,4 +413,48 @@ class AudienceGamePromptsControllerTest < ActionDispatch::IntegrationTest
     assert_response :redirect
     assert_equal 0, Answer.where(user: @audience_user, game_prompt: @game_prompt).count
   end
+
+  test "audience voting page with zero answers offers a way forward" do
+    @room.update!(status: RoomStatus::Voting)
+    Answer.where(game_prompt_id: @game_prompt.id, game_id: @game.id).delete_all
+
+    get "/game_prompts/#{@game_prompt.id}/voting"
+
+    assert_response :success
+    assert_select "#audience-no-answers"
+    assert_select "input[type=submit][value='Submit Kudos']", count: 0
+    assert_select "a#audience-skip-round[href=?]", game_prompt_results_path(@game_prompt), text: "Continue"
+
+    get game_prompt_results_path(@game_prompt)
+    assert_response :success
+  end
+
+  test "audience can skip the final round's kudos and reach the story" do
+    @room.update!(status: RoomStatus::FinalResults)
+
+    get "/game_prompts/#{@game_prompt.id}/voting"
+
+    assert_response :success
+    assert_select "input[type=submit][value='Submit Kudos']"
+    assert_select "a#audience-skip-round[href=?]", game_prompt_results_path(@game_prompt), text: "Skip kudos this round"
+
+    assert_no_difference("Vote.count") do
+      get game_prompt_results_path(@game_prompt)
+    end
+    assert_redirected_to room_story_path(@room)
+  end
+
+  test "audience skipping a past round lands on the current round" do
+    other_prompt = Prompt.create!(description: "Next round prompt", tags: "noun", creator: @game_prompt.prompt.creator)
+    next_prompt = GamePrompt.create!(game: @game, prompt: other_prompt, blank: @game_prompt.blank, order: @game_prompt.order + 1)
+    @game.update!(current_game_prompt_id: next_prompt.id)
+    @room.update!(status: RoomStatus::Answering)
+
+    get "/game_prompts/#{@game_prompt.id}/voting"
+    assert_response :success
+    assert_select "a#audience-skip-round"
+
+    get game_prompt_results_path(@game_prompt)
+    assert_redirected_to game_prompt_waiting_path(next_prompt)
+  end
 end
