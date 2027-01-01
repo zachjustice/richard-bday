@@ -16,12 +16,13 @@ class SubmittedNavigationTest < ApplicationSystemTestCase
     visit game_prompt_waiting_path(prompt)
     assert_text "Answer submitted"
 
-    # Change persisted phases without sending a Turbo Stream.
+    # Change persisted phases without sending a Turbo Stream. Both should
+    # recover before the five-second background polling interval.
     room.update!(status: RoomStatus::Voting)
-    assert_current_path game_prompt_voting_path(prompt), wait: 8
+    assert_current_path game_prompt_voting_path(prompt), wait: 3
     visit game_prompt_results_path(prompt)
     assert_text "Counting Votes"
     room.update!(status: RoomStatus::Results)
-    assert_text "Round Complete!", wait: 8
+    assert_text "Round Complete!", wait: 3
   end
 end
