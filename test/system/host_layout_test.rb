@@ -1,7 +1,7 @@
 require "application_system_test_case"
 
 class HostLayoutTest < ApplicationSystemTestCase
-  test "the host can read each active phase on a phone and a shared screen" do
+  setup do
     visit create_room_path
     click_button "Start a Game"
     assert_text "C'MON, GET IN HERE!"
@@ -16,9 +16,18 @@ class HostLayoutTest < ApplicationSystemTestCase
       Answer.create!(game: game, game_prompt: game.current_game_prompt, user: player, text: "Another answer")
     end
 
+    room.update!(current_game: game, status: RoomStatus::FinalResults)
+    @room = room
+  end
+
+  teardown do
+    page.current_window.resize_to(1400, 1400)
+  end
+
+  test "the host can read each active phase on a phone and a shared screen" do
     [ RoomStatus::Answering, RoomStatus::Voting, RoomStatus::Results, RoomStatus::FinalResults ].each do |phase|
-      room.update!(current_game: game, status: phase)
-      visit room_status_path(room)
+      @room.update!(status: phase)
+      visit room_status_path(@room)
       assert_selector "#game-progress-sidebar"
 
       [ 320, 480, 1350 ].each do |width|
@@ -34,7 +43,25 @@ class HostLayoutTest < ApplicationSystemTestCase
         JS
       end
     end
-  ensure
-    page.current_window.resize_to(1400, 1400)
+  end
+
+  test "the live credits keep the host actions inside the scrollable card area" do
+    page.current_window.resize_to(1280, 800)
+    visit room_status_path(@room)
+    wait_for_turbo_cable_connection
+    click_button "View Credits"
+    assert_text "GAME OVER!"
+
+    assert page.evaluate_script(<<~JS), "Host cannot scroll to the credits actions inside the card"
+      (() => {
+        const viewport = document.querySelector("#status-content-inner")
+        viewport.scrollTop = viewport.scrollHeight
+        const card = viewport.querySelector(".card-primary").getBoundingClientRect()
+        return ["View Story", "Start New Game"].every(label => {
+          const button = viewport.querySelector(`input[value="${label}"]`).getBoundingClientRect()
+          return button.top >= 0 && button.bottom <= Math.min(card.bottom, innerHeight)
+        })
+      })()
+    JS
   end
 end

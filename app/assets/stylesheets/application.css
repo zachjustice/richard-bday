@@ -101,3 +101,14 @@ html.is-discord-activity [data-story-selection-target="storySectionContent"] fie
     padding: 0.75rem;
   }
 }
+
+/* Turbo replaces the phase inside the host card without updating its wrapper.
+   Let the entire credits card scroll, including the actions below the podium. */
+#status-content-inner:has(#game-credits) {
+  align-items: flex-start;
+  overflow-y: auto;
+}
+
+#status-content-inner:has(#game-credits) > .card-primary {
+  max-height: none;
+}
