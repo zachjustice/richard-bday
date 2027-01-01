@@ -54,15 +54,16 @@ class CreditsService
   def calculate_podium
     # Sum points from player votes only (exclude audience votes)
     user_points = Hash.new(0)
+    earliest_answer_id = {}
 
     player_votes.each do |vote|
       answer_author_id = vote.answer.user_id
       user_points[answer_author_id] += vote.points
+      earliest_answer_id[answer_author_id] = [ earliest_answer_id.fetch(answer_author_id, vote.answer_id), vote.answer_id ].min
     end
 
-    # Sort by points descending and take top 3
-    # Ties go to the lowest user id so the order is stable across requests.
-    top_users = user_points.sort_by { |user_id, points| [ -points, user_id ] }.first(3)
+    # Use the earliest credited answer, as round results do for point ties.
+    top_users = user_points.sort_by { |user_id, points| [ -points, earliest_answer_id[user_id] ] }.first(3)
 
     top_users.map do |user_id, points|
       { user: @users_by_id[user_id], points: points }
@@ -75,13 +76,14 @@ class CreditsService
 
     # Count total kudos per answer author across the whole game
     kudos_by_user = Hash.new(0)
+    earliest_answer_id = {}
     audience_votes.each do |vote|
       author_id = vote.answer.user_id
       kudos_by_user[author_id] += 1
+      earliest_answer_id[author_id] = [ earliest_answer_id.fetch(author_id, vote.answer_id), vote.answer_id ].min
     end
 
-    # Ties go to the lowest user id so every request names the same player.
-    winner_id, count = kudos_by_user.min_by { |user_id, c| [ -c, user_id ] }
+    winner_id, count = kudos_by_user.min_by { |user_id, c| [ -c, earliest_answer_id[user_id] ] }
     { user: @users_by_id[winner_id], count: count }
   end
 

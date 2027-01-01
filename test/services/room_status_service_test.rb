@@ -191,6 +191,7 @@ class RoomStatusServiceTest < ActiveSupport::TestCase
 
     assert_nil result[:winner]
     assert result[:missing_winner]
+    assert_empty result[:winners]
   end
 
   test "audience ties resolve to the earliest answer on every display" do

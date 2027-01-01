@@ -53,6 +53,14 @@ class Room < ApplicationRecord
     [ players.where(status: UserStatus::Answered).count, players.count ]
   end
 
+  # Player vote writes must use the room lock before checking this, so the
+  # Results transition cannot choose a winner between the check and the write.
+  def accepting_votes_for?(game_id, game_prompt_id)
+    status == RoomStatus::Voting &&
+      game_id.present? && current_game_id == game_id &&
+      current_game&.current_game_prompt_id == game_prompt_id
+  end
+
   def ranked_voting?
     voting_style == "ranked_top_3"
   end

@@ -14,7 +14,13 @@ class SelectWinnerService
     existing = existing_winner
     return existing if existing
 
-    winner, submitted = Answer.transaction(requires_new: true) { choose_winner }
+    # The room lock also serializes voting and the Results transition. Check
+    # again inside it because another selector may have chosen the same answer
+    # after the optimistic lookup above.
+    winner, submitted = @room.with_lock do
+      saved = existing_winner
+      saved ? [ saved, false ] : choose_winner
+    end
     AnswerSmoothingJob.perform_later(winner) if submitted && @room.smooth_answers?
     winner
   rescue ActiveRecord::RecordNotUnique

@@ -89,9 +89,13 @@ class RoomStatusService
 
     # The tie group is measured against the persisted winner so the header
     # ("Winner!" / "N-Way Tie") always includes the answer marked Champion.
-    winning_points = winner ? points_by_answer[winner.id] : (points_by_answer.values.max || 0)
-    winners = RoundRanking.rank_answers(answers.select { |a| points_by_answer[a.id] == winning_points }, points_by_answer)
-    winners = [ winner ] + (winners - [ winner ]) if winner
+    winners = if winner
+      winning_points = points_by_answer[winner.id]
+      tied = RoundRanking.rank_answers(answers.select { |a| points_by_answer[a.id] == winning_points }, points_by_answer)
+      [ winner ] + (tied - [ winner ])
+    else
+      []
+    end
 
     answers_sorted_by_points = RoundRanking.rank_answers(answers, points_by_answer)
     # Pin the winning answer to first position

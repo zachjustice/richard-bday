@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "test_helper"
+require "timeout"
 
 class SelectWinnerServiceTest < ActiveSupport::TestCase
   include ActiveJob::TestHelper
@@ -157,5 +158,66 @@ class SelectWinnerServiceTest < ActiveSupport::TestCase
     io.string
   ensure
     Rails.logger = original
+  end
+end
+
+# Separate connections make both calls observe no winner before either selects.
+class SelectWinnerConcurrentTest < ActiveSupport::TestCase
+  include ActiveJob::TestHelper
+  self.use_transactional_tests = false
+
+  setup do
+    @room = rooms(:one)
+    @game = games(:one)
+    @game_prompt = game_prompts(:one)
+    @room.update!(status: RoomStatus::Voting, current_game: @game, smooth_answers: true)
+    @game.update!(current_game_prompt: @game_prompt)
+    Vote.where(game_prompt: @game_prompt).delete_all
+    Answer.where(game_prompt: @game_prompt).delete_all
+    @answer = Answer.create!(game_prompt: @game_prompt, game: @game, user: users(:one), text: "same winner")
+    clear_enqueued_jobs
+  end
+
+  test "two concurrent selections of the same answer enqueue smoothing once" do
+    checked = Queue.new
+    connections = Queue.new
+    release_second = Queue.new
+    second = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        connections << ActiveRecord::Base.connection.object_id
+        service = SelectWinnerService.new(GamePrompt.find(@game_prompt.id), Room.find(@room.id))
+        original = service.method(:existing_winner)
+        first_check = true
+        service.define_singleton_method(:existing_winner) do
+          result = original.call
+          if first_check
+            first_check = false
+            checked << true
+            release_second.pop
+          end
+          result
+        end
+        service.call
+      end
+    end
+
+    first = nil
+    begin
+      Timeout.timeout(10) { checked.pop }
+      first = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          connections << ActiveRecord::Base.connection.object_id
+          SelectWinnerService.new(GamePrompt.find(@game_prompt.id), Room.find(@room.id)).call
+        end
+      end
+      assert_equal @answer.id, Timeout.timeout(10) { first.value.id }
+    ensure
+      release_second << true
+    end
+
+    assert_equal @answer.id, Timeout.timeout(10) { second.value.id }
+    assert_equal 2, [ connections.pop, connections.pop ].uniq.size
+    assert_equal [ @answer.id ], Answer.where(game_prompt: @game_prompt, won: true).pluck(:id)
+    assert_equal 1, enqueued_jobs.count { |job| job[:job] == AnswerSmoothingJob }
   end
 end

@@ -10,7 +10,8 @@ class VotesControllerTest < ActionDispatch::IntegrationTest
     @answer = answers(:one)
 
     # Set up the room with the current game
-    @room.update!(current_game_id: @game.id)
+    @room.update!(current_game_id: @game.id, status: RoomStatus::Voting)
+    @game.update!(current_game_prompt_id: @game_prompt.id)
     @user.update!(room_id: @room.id)
     resume_session_as(@room.code, @user.name)
   end
@@ -183,6 +184,24 @@ class VotesControllerTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "single player vote is rejected after Results" do
+    @room.update!(status: RoomStatus::Results)
+
+    assert_no_difference("Vote.count") do
+      post votes_path, params: { answer_id: @answer.id, game_prompt_id: @game_prompt.id }
+    end
+
+    assert_redirected_to game_prompt_results_path(@game_prompt)
+  end
+
+  test "player vote for an old prompt is rejected while another prompt is Voting" do
+    @game.update!(current_game_prompt_id: game_prompts(:two).id)
+
+    assert_no_difference("Vote.count") do
+      post votes_path, params: { answer_id: @answer.id, game_prompt_id: @game_prompt.id }
+    end
+  end
+
   # Ranked voting tests
 
   test "ranked voting creates votes with correct ranks" do
@@ -223,6 +242,16 @@ class VotesControllerTest < ActionDispatch::IntegrationTest
     vote = Vote.find_by(user_id: @user.id, game_prompt_id: @game_prompt.id)
     assert_equal 1, vote.rank
     assert_equal @answer.id, vote.answer_id
+  end
+
+  test "ranked player votes are rejected after Results" do
+    @room.update!(voting_style: "ranked_top_3", status: RoomStatus::Results)
+
+    assert_no_difference("Vote.count") do
+      post votes_path, params: { game_prompt_id: @game_prompt.id, rankings: { "1" => @answer.id.to_s } }
+    end
+
+    assert_redirected_to game_prompt_results_path(@game_prompt)
   end
 
   test "ranked voting duplicate submission redirects without creating new votes" do
@@ -279,6 +308,19 @@ class AudienceVotesControllerTest < ActionDispatch::IntegrationTest
         kudos: { @answer1.id.to_s => "3", @answer2.id.to_s => "2" }
       }
     end
+    assert_response :redirect
+  end
+
+  test "audience kudos remain available during Results" do
+    @room.update!(status: RoomStatus::Results)
+
+    assert_difference("Vote.by_audience.count", 2) do
+      post "/vote", params: {
+        game_prompt_id: @game_prompt.id,
+        kudos: { @answer1.id.to_s => "2" }
+      }
+    end
+
     assert_response :redirect
   end
 

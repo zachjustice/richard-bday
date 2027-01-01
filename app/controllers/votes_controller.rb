@@ -33,20 +33,25 @@ class VotesController < ApplicationController
   end
 
   def create_single_vote
-    exists = Vote.exists?(
-      user_id: @current_user.id,
-      game_prompt_id: params[:game_prompt_id]
-    )
-
-    # If the user has already voted for the prompt and room, then skip saving a new answer
+    game_prompt_id = params[:game_prompt_id].to_i
+    expected_game_id = @current_room.current_game_id
     successful = false
+    exists = false
     error = nil
-    if !exists
+    round_open = false
+
+    @current_room.with_lock do
+      round_open = @current_room.accepting_votes_for?(expected_game_id, game_prompt_id)
+      next unless round_open
+
+      exists = Vote.exists?(user_id: @current_user.id, game_prompt_id: game_prompt_id, vote_type: "player")
+      next if exists
+
       vote = Vote.new(
         answer_id: params[:answer_id],
         user_id: @current_user.id,
         game_id: @current_room.current_game_id,
-        game_prompt_id: params[:game_prompt_id],
+        game_prompt_id: game_prompt_id,
         rank: nil,
         vote_type: "player"
       )
@@ -54,34 +59,36 @@ class VotesController < ApplicationController
       error = vote.errors
     end
 
+    unless round_open
+      flash[:alert] = "This round is closed. Your vote was not saved."
+      return turbo_nav_or_redirect_to path_for_current_phase(@current_room, @current_user)
+    end
+
     users_in_room = User.players.where(room_id: @current_room.id).count
     submitted_votes_count = User.players.where(room_id: @current_room.id, status: UserStatus::Voted).count
     redirect_to_results = submitted_votes_count >= users_in_room
 
     if successful || exists || redirect_to_results
-      turbo_nav_or_redirect_to game_prompt_results_path(params[:game_prompt_id])
+      turbo_nav_or_redirect_to game_prompt_results_path(game_prompt_id)
     else
       flash[:alert] = error.full_messages.join(" ")
-      turbo_nav_or_redirect_to game_prompt_path(params[:game_prompt_id])
+      turbo_nav_or_redirect_to game_prompt_path(game_prompt_id)
     end
   end
 
   def create_ranked_votes
     rankings = params[:rankings] || {}
-    game_prompt_id = params[:game_prompt_id]
+    game_prompt_id = params[:game_prompt_id].to_i
+    expected_game_id = @current_room.current_game_id
+    round_open = false
 
     begin
-      Vote.transaction do
-        # Lock the user's existing votes to prevent race conditions from double-submit
-        existing_votes = Vote.lock.where(
-          user_id: @current_user.id,
-          game_prompt_id: game_prompt_id
-        )
+      @current_room.with_lock do
+        round_open = @current_room.accepting_votes_for?(expected_game_id, game_prompt_id)
+        next unless round_open
 
-        if existing_votes.exists?
-          turbo_nav_or_redirect_to game_prompt_results_path(game_prompt_id)
-          return
-        end
+        existing_votes = Vote.where(user_id: @current_user.id, game_prompt_id: game_prompt_id, vote_type: "player")
+        next if existing_votes.exists?
 
         rankings.each do |rank, answer_id|
           next if answer_id.blank?
@@ -95,6 +102,11 @@ class VotesController < ApplicationController
             vote_type: "player"
           )
         end
+      end
+
+      unless round_open
+        flash[:alert] = "This round is closed. Your vote was not saved."
+        return turbo_nav_or_redirect_to path_for_current_phase(@current_room, @current_user)
       end
 
       turbo_nav_or_redirect_to game_prompt_results_path(game_prompt_id)
