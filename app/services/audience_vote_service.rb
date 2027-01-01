@@ -1,6 +1,17 @@
 class AudienceVoteService
   Success = Data.define
-  Failure = Data.define(:error)
+  # retryable: the kudos were not saved and the same submission may be sent
+  # again. already_counted: an earlier submission for this round was saved.
+  Failure = Data.define(:error, :retryable, :already_counted) do
+    def initialize(error:, retryable: false, already_counted: false)
+      super
+    end
+  end
+
+  ALREADY_COUNTED_MESSAGE = "Your kudos for this round were already counted!".freeze
+  RETRY_MESSAGE = "We couldn't save your kudos. Please try again.".freeze
+
+  class AlreadyCounted < StandardError; end
 
   def initialize(user:, game_prompt_id:, kudos_params:, room:)
     @user = user
@@ -20,8 +31,12 @@ class AudienceVoteService
 
     create_votes!
     Success.new
-  rescue ActiveRecord::RecordInvalid => e
-    Failure.new(error: e.message)
+  rescue AlreadyCounted
+    Failure.new(error: ALREADY_COUNTED_MESSAGE, already_counted: true)
+  rescue ActiveRecord::RecordInvalid, ActiveRecord::StatementInvalid, ActiveRecord::ConnectionTimeoutError
+    # Nothing was saved: the transaction rolled back. Let the audience member
+    # send the same kudos again instead of dropping them.
+    Failure.new(error: RETRY_MESSAGE, retryable: true)
   end
 
   private
@@ -49,9 +64,11 @@ class AudienceVoteService
   end
 
   def create_votes!
+    # SQLite runs this as an IMMEDIATE transaction, so concurrent retries are
+    # serialized and only the first one can pass the existence check.
     Vote.transaction do
       if Vote.lock.where(user_id: @user.id, game_prompt_id: @game_prompt_id, vote_type: "audience").exists?
-        raise ActiveRecord::RecordInvalid.new(Vote.new), "Your kudos for this round were already counted!"
+        raise AlreadyCounted
       end
 
       @clamped_kudos.each do |answer_id, count|

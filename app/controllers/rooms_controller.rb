@@ -160,6 +160,10 @@ class RoomsController < ApplicationController
       status_data = RoomStatusService.new(room).call
       GamePhasesService.new(room).update_room_status_view("rooms/status/final_results", status_data)
 
+      # Audience members still on the last voting page have no next round to
+      # move into, so tell them they can still send kudos or move on.
+      broadcast_audience_nudge(room, final: true)
+
       Turbo::StreamsChannel.broadcast_action_to(
         "rooms:#{room.id}:nav-updates",
         action: :navigate,
@@ -176,11 +180,7 @@ class RoomsController < ApplicationController
       GamePhasesService.new(room).update_room_status_view("rooms/status/answering", status_data)
 
       # Nudge audience members who may still be on a previous voting page
-      Turbo::StreamsChannel.broadcast_update_to(
-        "rooms:#{room.id}:audience-nudge",
-        target: "audience-nudge-notice",
-        html: ApplicationController.render(partial: "shared/audience_nudge")
-      )
+      broadcast_audience_nudge(room, final: false)
 
       if @current_user&.role == User::CREATOR
         redirect_to room_status_path(room)
@@ -473,6 +473,14 @@ class RoomsController < ApplicationController
   end
 
   private
+
+  def broadcast_audience_nudge(room, final:)
+    Turbo::StreamsChannel.broadcast_update_to(
+      "rooms:#{room.id}:audience-nudge",
+      target: "audience-nudge-notice",
+      html: ApplicationController.render(partial: "shared/audience_nudge", locals: { final: final })
+    )
+  end
 
   def require_endgame_phase
     room = Room.find(params[:id])

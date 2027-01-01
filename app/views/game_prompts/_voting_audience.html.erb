@@ -10,14 +10,28 @@
       <h2 class="text-2xl max-sm:text-xl font-bold text-gray-900 leading-snug">
         <%= game_prompt.prompt.description %>
       </h2>
-      <p class="text-ink/60 mt-2 text-sm">
-        Give kudos to answers to help pick the fan favorite
-        <span data-audience-voting-target="remaining" class="inline-block font-bold text-ink text-shadow-brand ml-1" aria-live="polite" aria-atomic="true"><%= Vote::MAX_AUDIENCE_KUDOS %> kudos left</span>
-      </p>
+      <% if answers.any? %>
+        <p class="text-ink/60 mt-2 text-sm">
+          Give kudos to answers to help pick the fan favorite
+          <span data-audience-voting-target="remaining" class="inline-block font-bold text-ink text-shadow-brand ml-1" aria-live="polite" aria-atomic="true"><%= Vote::MAX_AUDIENCE_KUDOS %> kudos left</span>
+        </p>
+      <% else %>
+        <p class="text-ink/60 mt-2 text-sm" id="audience-no-answers">No answers were submitted this round, so there's nothing to give kudos to.</p>
+      <% end %>
     </div>
 
+    <% if flash[:notice] %>
+      <div class="notice-message mb-4" role="status"><%= flash[:notice] %></div>
+    <% end %>
+    <% if flash[:alert] %>
+      <div class="alert-message mb-4" role="alert"><%= flash[:alert] %></div>
+    <% end %>
+    <div class="alert-message mb-4 hidden" role="alert" data-audience-voting-target="error"></div>
+
+    <% if answers.any? %>
+
     <%= form_with url: votes_path, method: :post,
-                  data: { audience_voting_target: "form", action: "submit->audience-voting#submit" },
+                  data: { audience_voting_target: "form", action: "submit->audience-voting#submit turbo:submit-end->audience-voting#submitEnd" },
                   class: "flex flex-col gap-4 flex-1" do |form| %>
       <%= form.hidden_field :game_prompt_id, value: game_prompt.id %>
 
@@ -68,5 +82,13 @@
                       data: { audience_voting_target: "submitBtn" },
                       disabled: true %>
     <% end %>
+    <% end %>
+
+    <%# Skipping only leaves this page; no kudos are recorded. The results page
+        sends the audience member on to whatever phase the room is in now. %>
+    <%= link_to answers.any? ? "Skip kudos this round" : "Continue",
+                game_prompt_results_path(game_prompt),
+                id: "audience-skip-round",
+                class: answers.any? ? "btn-secondary mt-3 text-center" : "btn-primary mt-4 text-center" %>
   </div>
 </div>
