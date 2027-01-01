@@ -21,7 +21,7 @@ class SelectWinnerService
       saved = existing_winner
       saved ? [ saved, false ] : choose_winner
     end
-    AnswerSmoothingJob.perform_later(winner) if submitted && @room.smooth_answers?
+    AnswerSmoothingJob.perform_later(winner, winner.revision) if submitted && @room.smooth_answers?
     winner
   rescue ActiveRecord::RecordNotUnique
     # Another request saved a winner between our check and our write. Keep
