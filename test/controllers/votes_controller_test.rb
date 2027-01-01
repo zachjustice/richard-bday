@@ -205,7 +205,7 @@ class VotesControllerTest < ActionDispatch::IntegrationTest
   # Ranked voting tests
 
   test "ranked voting creates votes with correct ranks" do
-    @room.update!(voting_style: "ranked_top_3")
+    @game.update!(voting_style: "ranked_top_3")
     # Create a second answer to rank
     user2 = User.create!(name: "RankedUser2", room_id: @room.id)
     answer2 = Answer.create!(
@@ -230,7 +230,7 @@ class VotesControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "ranked voting skips blank rank entries" do
-    @room.update!(voting_style: "ranked_top_3")
+    @game.update!(voting_style: "ranked_top_3")
 
     assert_difference("Vote.count", 1) do
       post "/vote", params: {
@@ -245,7 +245,8 @@ class VotesControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "ranked player votes are rejected after Results" do
-    @room.update!(voting_style: "ranked_top_3", status: RoomStatus::Results)
+    @game.update!(voting_style: "ranked_top_3")
+    @room.update!(status: RoomStatus::Results)
 
     assert_no_difference("Vote.count") do
       post votes_path, params: { game_prompt_id: @game_prompt.id, rankings: { "1" => @answer.id.to_s } }
@@ -255,7 +256,7 @@ class VotesControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "ranked voting duplicate submission redirects without creating new votes" do
-    @room.update!(voting_style: "ranked_top_3")
+    @game.update!(voting_style: "ranked_top_3")
     # Pre-create a ranked vote
     Vote.create!(
       answer_id: @answer.id,

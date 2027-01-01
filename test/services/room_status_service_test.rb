@@ -103,7 +103,7 @@ class RoomStatusServiceTest < ActiveSupport::TestCase
   end
 
   test "calculates points correctly for ranked_top_3" do
-    @room.update!(voting_style: "ranked_top_3")
+    @game.update!(voting_style: "ranked_top_3")
 
     # player2 ranks: answer1=1st(30), answer3=2nd(20)
     Vote.create!(user: @player2, answer: @answer1, game: @game, game_prompt: @game_prompt, rank: 1)

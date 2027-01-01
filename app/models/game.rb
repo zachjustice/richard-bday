@@ -1,4 +1,10 @@
 class Game < ApplicationRecord
+  # Scoring rules are fixed when the game is created (copied from the room),
+  # so changing the room's voting style later only affects new games.
+  include VotingRules
+
+  before_validation :copy_room_voting_style, on: :create
+
   validates :story_id, presence: true
   validates :room_id, presence: true
 
@@ -73,6 +79,10 @@ class Game < ApplicationRecord
   end
 
   private
+
+  def copy_room_voting_style
+    self.voting_style = room&.voting_style if voting_style.blank?
+  end
 
   def build_accolade_map
     # Post-game phases use credits accolades (podium + superlatives + crowd_pick).

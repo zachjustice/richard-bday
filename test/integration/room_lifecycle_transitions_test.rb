@@ -317,6 +317,25 @@ class RoomLifecycleTransitionsTest < ActionDispatch::IntegrationTest
     assert_fresh_game_started(old_game)
   end
 
+  test "replay keeps the last voting style selected for the next game" do
+    post initialize_room_path(@room)
+    post start_room_path(@room), params: { story: @story.id, room: { voting_style: "ranked_top_3" } }
+    old_game = @room.reload.current_game
+    assert_equal "ranked_top_3", old_game.voting_style
+    @room.update!(status: RoomStatus::Credits)
+
+    post start_new_room_game_path(@room)
+
+    assert_equal "ranked_top_3", @room.reload.voting_style
+    post initialize_room_path(@room)
+    get room_status_path(@room)
+    assert_select "input[name='room[voting_style]'][value='ranked_top_3'][checked]"
+    assert_select "[data-testid='voting-style-scope']", text: /last choice remains selected/i
+    post start_room_path(@room), params: { story: @story.id }
+    assert_equal "ranked_top_3", @room.reload.current_game.voting_style
+    assert_equal "ranked_top_3", old_game.reload.voting_style
+  end
+
   test "Discord replay goes to story selection and the navigator can pick a story" do
     make_discord_room
     old_game = play_to_credits

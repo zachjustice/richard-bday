@@ -126,6 +126,20 @@ class SelectWinnerServiceTest < ActiveSupport::TestCase
     assert_equal 1, Answer.where(game_prompt: @game_prompt, won: true).count
   end
 
+  test "turning smoothing off after winner selection stops the queued job" do
+    @room.update!(smooth_answers: true)
+
+    assert_enqueued_with(job: AnswerSmoothingJob, args: [ @answer1 ]) do
+      SelectWinnerService.new(@game_prompt, @room).call
+    end
+    @room.update!(smooth_answers: false)
+    AnswerSmoothingService.stub_any_instance(:call, "smoothed answer") do
+      perform_enqueued_jobs(only: AnswerSmoothingJob)
+    end
+
+    assert_nil @answer1.reload.smoothed_text
+  end
+
   test "enqueues AnswerSmoothingJob when smooth_answers is enabled" do
     @room.update!(smooth_answers: true)
     Vote.create!(user: @player1, answer: @answer2, game: @game, game_prompt: @game_prompt, vote_type: "player", rank: 1)

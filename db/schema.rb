@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2027_01_01_000001) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_01_000002) do
   create_table "answers", force: :cascade do |t|
     t.integer "user_id", null: false
     t.string "text", null: false
@@ -125,6 +125,7 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_000001) do
     t.string "answering_timer_job_id"
     t.string "voting_timer_job_id"
     t.boolean "dev_seeded", default: false, null: false
+    t.string "voting_style", null: false
     t.index ["current_game_prompt_id"], name: "index_games_on_current_game_prompt_id"
     t.index ["room_id"], name: "index_games_on_room_id"
     t.index ["story_id"], name: "index_games_on_story_id"
