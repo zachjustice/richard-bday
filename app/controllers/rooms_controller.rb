@@ -197,6 +197,7 @@ class RoomsController < ApplicationController
       return turbo_nav_or_redirect_to root_path
     end
 
+    GamePhasesService.new(room).recover_overdue_phase
     status_data = RoomStatusService.new(room).call
     @status_data = status_data
 
@@ -457,6 +458,8 @@ class RoomsController < ApplicationController
 
   def check_navigation
     room = Room.find(params[:id])
+    # Waiting screens poll here, so a phase whose timer was lost still ends.
+    GamePhasesService.new(room).recover_overdue_phase
     canonical = path_for_current_phase(room, @current_user)
 
     # On a submitted screen the player's status can lag behind the saved

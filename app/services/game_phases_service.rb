@@ -1,4 +1,9 @@
 class GamePhasesService
+  # How long past its deadline an Answering or Voting phase may sit before a
+  # page request completes it. The deadline already includes the countdown
+  # forgiveness, so this only covers a timer job that is late, lost or failed.
+  OVERDUE_GRACE_SECONDS = 5.seconds
+
   def initialize(room)
     if room.is_a?(Integer)
       @room = Room.find(room)
@@ -77,6 +82,24 @@ class GamePhasesService
       target: "/game_prompts/#{@room.current_game.current_game_prompt.id}/results",
     )
     true
+  end
+
+  # Completes the current Answering or Voting phase when its deadline passed
+  # more than OVERDUE_GRACE_SECONDS ago, as the timer job would have. Uses the
+  # same guarded transitions, so racing a late timer or a final submission
+  # still yields one transition. Returns true only when this call moved it.
+  def recover_overdue_phase(now: Time.current)
+    @room.reload
+    game = @room.current_game
+    return false unless game&.current_game_prompt_id && game.next_game_phase_time
+    return false if game.next_game_phase_time + OVERDUE_GRACE_SECONDS > now
+
+    expected = { expected_game_id: game.id, expected_game_prompt_id: game.current_game_prompt_id }
+    case @room.status
+    when RoomStatus::Answering then move_to_voting(**expected)
+    when RoomStatus::Voting then move_to_results(**expected)
+    else false
+    end
   end
 
   # Broadcast Turbo Stream to update the status page with the given partial and status_data

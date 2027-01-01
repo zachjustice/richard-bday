@@ -2,6 +2,7 @@ class GamePromptsController < ApplicationController
   include GamePhaseNavigation
 
   skip_before_action :require_authentication, only: [ :tooltip ]
+  before_action :recover_overdue_phase, except: [ :tooltip, :change_answer ]
   before_action :redirect_to_current_game_phase, except: [ :tooltip, :change_answer ]
 
   def show
@@ -128,6 +129,11 @@ class GamePromptsController < ApplicationController
   end
 
   private
+
+  # Reloads @current_room, so the phase redirect below sees the result.
+  def recover_overdue_phase
+    GamePhasesService.new(@current_room).recover_overdue_phase if @current_room
+  end
 
   def redirect_to_current_game_phase
     controller = params[:controller]
