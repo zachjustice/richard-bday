@@ -87,6 +87,31 @@ class GamePhasesServiceTest < ActiveSupport::TestCase
     assert_equal "test-answering-job-id", called_with
   end
 
+  test "move_to_voting finalizes players who have no one else's answer to choose" do
+    alone = User.create!(name: "Alone#{SecureRandom.hex(4)}", room: @room, role: User::PLAYER, status: UserStatus::Answered)
+    chooser = User.create!(name: "Chooser#{SecureRandom.hex(4)}", room: @room, role: User::PLAYER, status: UserStatus::Answering)
+    Answer.insert_all!([ { user_id: alone.id, game_id: @game.id, game_prompt_id: @game_prompt.id, text: "only", created_at: Time.current, updated_at: Time.current } ])
+    service = GamePhasesService.new(@room)
+    service.define_singleton_method(:update_room_status_view) { |*| }
+
+    assert service.move_to_voting(expected_game_id: @game.id, expected_game_prompt_id: @game_prompt.id)
+
+    assert_equal UserStatus::Voted, alone.reload.status
+    assert_equal UserStatus::Voting, chooser.reload.status
+    assert_equal RoomStatus::Voting, @room.reload.status
+  end
+
+  test "move_to_voting goes straight to results when no player has a choice" do
+    User.create!(name: "Nobody#{SecureRandom.hex(4)}", room: @room, role: User::PLAYER, status: UserStatus::Answering)
+    service = GamePhasesService.new(@room)
+    service.define_singleton_method(:update_room_status_view) { |*| }
+
+    assert service.move_to_voting(expected_game_id: @game.id, expected_game_prompt_id: @game_prompt.id)
+
+    assert_equal RoomStatus::Results, @room.reload.status
+    assert Answer.where(game_prompt: @game_prompt, won: true).exists?
+  end
+
   test "move_to_results attempts to cancel voting timer job" do
     @room.update!(status: RoomStatus::Voting)
     @game.update!(voting_timer_job_id: "test-voting-job-id")

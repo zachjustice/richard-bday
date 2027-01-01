@@ -14,6 +14,7 @@ class GamePhasesService
   # jobs require quorum; the deadline job may advance an incomplete round.
   def move_to_voting(expected_game_id:, expected_game_prompt_id:, require_quorum: false)
     moved = false
+    all_ballots_final = false
     old_timer_job_id = nil
     @room.with_lock do
       game = @room.current_game
@@ -25,7 +26,16 @@ class GamePhasesService
         next unless answered >= total
       end
 
-      User.players.where(room: @room).update_all(status: UserStatus::Voting)
+      players = User.players.where(room: @room)
+      players.update_all(status: UserStatus::Voting)
+
+      # Players with no one else's answer to choose have an empty, complete
+      # ballot. Finalize them now so they cannot hold up the round.
+      answer_user_ids = Answer.where(game_id: expected_game_id, game_prompt_id: expected_game_prompt_id).pluck(:user_id)
+      no_choice_ids = players.pluck(:id).select { |id| (answer_user_ids - [ id ]).empty? }
+      players.where(id: no_choice_ids).update_all(status: UserStatus::Voted) if no_choice_ids.any?
+      voted, total = @room.vote_progress
+      all_ballots_final = total.positive? && voted >= total
 
       old_timer_job_id = game.answering_timer_job_id
 
@@ -49,6 +59,64 @@ class GamePhasesService
       action: :navigate,
       target: "/game_prompts/#{@room.current_game.current_game_prompt.id}/voting",
     )
+
+    move_to_results(expected_game_id: expected_game_id, expected_game_prompt_id: expected_game_prompt_id) if all_ballots_final
+    true
+  end
+
+  # Marks a player's ballot for the current prompt as final, once. A ballot is
+  # final when it holds every required choice, or needs none because no other
+  # player answered. Returns false, changing nothing, when voting for that
+  # prompt is closed, the ballot is incomplete, or it was already finalized.
+  # Moves to Results when this was the last outstanding ballot.
+  def finalize_player_ballot(user, expected_game_id:, expected_game_prompt_id:)
+    finalized = false
+    voted = total = nil
+
+    @room.with_lock do
+      next unless @room.accepting_votes_for?(expected_game_id, expected_game_prompt_id)
+
+      user.reload
+      next if user.status == UserStatus::Voted
+      next unless user.player? && user.is_active
+
+      eligible = Answer.where(game_id: expected_game_id, game_prompt_id: expected_game_prompt_id)
+        .where.not(user_id: user.id).count
+      submitted = Vote.by_players.where(user_id: user.id, game_prompt_id: expected_game_prompt_id).count
+      next if submitted < @room.required_ballot_size(eligible)
+
+      user.update!(status: UserStatus::Voted)
+      voted, total = @room.vote_progress
+      finalized = true
+    end
+    return false unless finalized
+
+    Turbo::StreamsChannel.broadcast_replace_to(
+      "rooms:#{@room.id}:votes",
+      target: "user_list_user_#{user.id}",
+      partial: "rooms/partials/user_with_status_item",
+      locals: { user: user, completed: true, color: "indigo", animate_move: true }
+    )
+
+    # Update roaming avatar status badge
+    Turbo::StreamsChannel.broadcast_replace_to(
+      "rooms:#{@room.id}:avatar-status",
+      target: "waiting_room_user_#{user.id}",
+      partial: "rooms/partials/user_list_item",
+      locals: { user: user }
+    )
+
+    # Update "X of N done" counter
+    Turbo::StreamsChannel.broadcast_action_to(
+      "rooms:#{@room.id}:avatar-status",
+      action: :update,
+      target: "players-done-count",
+      html: "#{voted} of #{total}"
+    )
+
+    if voted >= total
+      move_to_results(expected_game_id: expected_game_id, expected_game_prompt_id: expected_game_prompt_id)
+    end
     true
   end
 

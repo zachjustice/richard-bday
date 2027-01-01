@@ -1,5 +1,5 @@
 require "test_helper"
-require "minitest/stub_any_instance"
+require "timeout"
 
 class VotesControllerTest < ActionDispatch::IntegrationTest
   setup do
@@ -7,244 +7,260 @@ class VotesControllerTest < ActionDispatch::IntegrationTest
     @user = users(:one)
     @game = games(:one)
     @game_prompt = game_prompts(:one)
-    @answer = answers(:one)
 
-    # Set up the room with the current game
-    @room.update!(current_game_id: @game.id)
-    @user.update!(room_id: @room.id)
+    @room.update!(current_game_id: @game.id, status: RoomStatus::Voting)
+    @game.update!(current_game_prompt_id: @game_prompt.id, next_game_phase_time: 30.seconds.from_now)
+    @user.update!(room_id: @room.id, status: UserStatus::Voting)
+    @player2 = User.create!(name: "VoterTwo", room: @room, role: User::PLAYER, status: UserStatus::Voting)
+    @player3 = User.create!(name: "VoterThree", room: @room, role: User::PLAYER, status: UserStatus::Voting)
+
+    Answer.where(game_prompt_id: @game_prompt.id).delete_all
+    @own_answer = Answer.create!(user: @user, game: @game, game_prompt: @game_prompt, text: "Mine")
+    @answer2 = Answer.create!(user: @player2, game: @game, game_prompt: @game_prompt, text: "Two")
+    @answer3 = Answer.create!(user: @player3, game: @game, game_prompt: @game_prompt, text: "Three")
+
     resume_session_as(@room.code, @user.name)
   end
 
-  # Tests for VotesController#create - successful vote submission
+  def player_votes(user = @user)
+    Vote.by_players.where(user: user, game_prompt: @game_prompt)
+  end
 
-  test "create should save a new vote when valid" do
+  # Single-choice ballots
+
+  test "a valid vote is stored once, finalizes the voter and redirects to results" do
     assert_difference("Vote.count", 1) do
-      post "/vote", params: {
-        answer_id: @answer.id,
-        game_prompt_id: @game_prompt.id
-      }
+      post votes_path, params: { answer_id: @answer2.id, game_prompt_id: @game_prompt.id }
     end
+
+    vote = player_votes.sole
+    assert_equal [ @answer2.id, @game.id, nil ], [ vote.answer_id, vote.game_id, vote.rank ]
+    assert_equal UserStatus::Voted, @user.reload.status
+    assert_redirected_to game_prompt_results_path(@game_prompt)
   end
 
-  test "create should associate vote with correct answer" do
-    post "/vote", params: {
-      answer_id: @answer.id,
-      game_prompt_id: @game_prompt.id
-    }
+  test "a repeated submission keeps the first ballot" do
+    post votes_path, params: { answer_id: @answer2.id, game_prompt_id: @game_prompt.id }
 
-    vote = Vote.last
-    assert_equal @answer.id, vote.answer_id
-  end
-
-  test "create should associate vote with current user" do
-    post "/vote", params: {
-      answer_id: @answer.id,
-      game_prompt_id: @game_prompt.id
-    }
-
-    vote = Vote.last
-    assert_equal @user.id, vote.user_id
-  end
-
-  test "create should associate vote with current game" do
-    post "/vote", params: {
-      answer_id: @answer.id,
-      game_prompt_id: @game_prompt.id
-    }
-
-    vote = Vote.last
-    assert_equal @game.id, vote.game_id
-  end
-
-  test "create should associate vote with correct game prompt" do
-    post "/vote", params: {
-      answer_id: @answer.id,
-      game_prompt_id: @game_prompt.id
-    }
-
-    vote = Vote.last
-    assert_equal @game_prompt.id, vote.game_prompt_id
-  end
-
-  test "create should redirect to results page after successful vote" do
-    post "/vote", params: {
-      answer_id: @answer.id,
-      game_prompt_id: @game_prompt.id
-    }
-
-    assert_redirected_to controller: "game_prompts", action: "results", id: @game_prompt.id
-  end
-
-  # Tests for VotesController#create - duplicate vote prevention
-
-  test "create should not save duplicate vote for same user, answer, game, and game_prompt" do
-    # Create initial vote
-    Vote.create!(
-      answer_id: @answer.id,
-      user_id: @user.id,
-      game_id: @game.id,
-      game_prompt_id: @game_prompt.id
-    )
-
-    # Attempt to create duplicate vote
     assert_no_difference("Vote.count") do
-      post votes_path, params: {
-        answer_id: @answer.id,
-        game_prompt_id: @game_prompt.id
-      }
+      post votes_path, params: { answer_id: @answer3.id, game_prompt_id: @game_prompt.id }
     end
+    assert_equal [ @answer2.id ], player_votes.pluck(:answer_id)
+    assert_redirected_to game_prompt_results_path(@game_prompt)
   end
 
-  test "create should redirect to results page when vote already exists" do
-    # Create initial vote
-    Vote.create!(
-      answer_id: @answer.id,
-      user_id: @user.id,
-      game_id: @game.id,
-      game_prompt_id: @game_prompt.id
+  test "a vote for the player's own answer is rejected and a valid retry succeeds" do
+    assert_no_difference("Vote.count") do
+      post votes_path, params: { answer_id: @own_answer.id, game_prompt_id: @game_prompt.id }
+    end
+    assert_redirected_to game_prompt_voting_path(@game_prompt)
+    assert_equal PlayerBallotService::SELF_VOTE, flash[:alert]
+    assert_equal UserStatus::Voting, @user.reload.status
+
+    post votes_path, params: { answer_id: @answer2.id, game_prompt_id: @game_prompt.id }
+    assert_equal [ @answer2.id ], player_votes.pluck(:answer_id)
+  end
+
+  test "a vote for an answer from another prompt is rejected and a valid retry succeeds" do
+    other = Answer.create!(user: @player2, game: @game, game_prompt: game_prompts(:two), text: "Elsewhere")
+
+    [ other.id, 999_999, "abc" ].each do |answer_id|
+      assert_no_difference("Vote.count") do
+        post votes_path, params: { answer_id: answer_id, game_prompt_id: @game_prompt.id }
+      end
+      assert_redirected_to game_prompt_voting_path(@game_prompt)
+      assert_equal PlayerBallotService::MISMATCH, flash[:alert]
+    end
+
+    post votes_path, params: { answer_id: @answer3.id, game_prompt_id: @game_prompt.id }
+    assert_equal [ @answer3.id ], player_votes.pluck(:answer_id)
+  end
+
+  test "an empty vote is rejected while choices exist" do
+    assert_no_difference("Vote.count") do
+      post votes_path, params: { game_prompt_id: @game_prompt.id }
+    end
+    assert_redirected_to game_prompt_voting_path(@game_prompt)
+    assert_equal UserStatus::Voting, @user.reload.status
+  end
+
+  test "a vote for a prompt that is not being voted on is rejected" do
+    assert_no_difference("Vote.count") do
+      post votes_path, params: { answer_id: @answer2.id, game_prompt_id: game_prompts(:two).id }
+    end
+    assert_redirected_to game_prompt_voting_path(@game_prompt)
+    assert_equal PlayerBallotService::CLOSED, flash[:alert]
+  end
+
+  test "a late vote after voting closed is rejected" do
+    @room.update!(status: RoomStatus::Results)
+
+    assert_no_difference("Vote.count") do
+      post votes_path, params: { answer_id: @answer2.id, game_prompt_id: @game_prompt.id }
+    end
+    assert_equal PlayerBallotService::CLOSED, flash[:alert]
+    assert_redirected_to game_prompt_results_path(@game_prompt)
+    assert_equal UserStatus::Voting, @user.reload.status
+  end
+
+  test "the last ballot moves the room to results" do
+    [ @player2, @player3 ].each { |p| p.update!(status: UserStatus::Voted) }
+
+    post votes_path, params: { answer_id: @answer2.id, game_prompt_id: @game_prompt.id }
+
+    assert_equal RoomStatus::Results, @room.reload.status
+  end
+
+  test "the queued job does not count a finalized ballot again" do
+    post votes_path, params: { answer_id: @answer2.id, game_prompt_id: @game_prompt.id }
+
+    assert_not GamePhasesService.new(@room).finalize_player_ballot(
+      @user, expected_game_id: @game.id, expected_game_prompt_id: @game_prompt.id
     )
-
-    # Attempt duplicate vote
-    post votes_path, params: {
-      answer_id: @answer.id,
-      game_prompt_id: @game_prompt.id
-    }
-
-    assert_redirected_to controller: "game_prompts", action: "results", id: @game_prompt.id
+    assert_nothing_raised { VoteSubmittedJob.perform_now(player_votes.sole) }
+    assert_equal [ 1, 3 ], @room.vote_progress
   end
 
-  # Tests for VotesController#create - redirect to results when all users voted
+  test "a player with no one else's answer submits an empty ballot and play continues" do
+    @answer2.destroy!
+    @answer3.destroy!
+    [ @player2, @player3 ].each { |p| p.update!(status: UserStatus::Voted) }
 
-  test "create should redirect to results when all users in room have voted" do
-    # Create another user in the same room
-    user2 = User.create!(name: "TestUser2", room_id: @room.id)
-
-    # User 1 votes (via the post request)
-    post votes_path, params: {
-      answer_id: @answer.id,
-      game_prompt_id: @game_prompt.id
-    }
-
-    # User 2 votes
-    Vote.create!(
-      answer_id: @answer.id,
-      user_id: user2.id,
-      game_id: @game.id,
-      game_prompt_id: @game_prompt.id
-    )
-
-    # Verify redirect happens
-    assert_redirected_to controller: "game_prompts", action: "results", id: @game_prompt.id
-  end
-
-  test "create should redirect to results when vote count equals user count" do
-    # Pre-create votes for all users except current user
-    # Room has 1 user (@user) in setup
-
-    # Now submit the final vote
-    users_count = User.where(room_id: @room.id).count
-    Vote.new(
-      user_id: 1,
-      game: @answer.game,
-      answer: @answer,
-      game_prompt: @game_prompt
-    ).save!
-    post votes_path, params: {
-      answer_id: @answer.id,
-      game_prompt_id: @game_prompt.id
-    }
-
-    # Since all users have now voted, should redirect to results
-    votes_count = Vote.where(game_prompt: @game_prompt).count
-    assert votes_count >= users_count
-
-    assert_redirected_to controller: "game_prompts", action: "results", id: @game_prompt.id
-  end
-
-  # Tests for VotesController#create - failed vote scenarios
-  test "create should redirect to prompt show page when vote fails to save v2" do
-    # Force a validation failure by temporarily patching the save method
-    Vote.stub_any_instance :save, false do
-      post "/vote", params: {
-        answer_id: @answer.id,
-        game_prompt_id: @game_prompt.id
-      }
-
-      assert_redirected_to controller: "game_prompts", action: "show", id: @game_prompt.id
+    assert_no_difference("Vote.count") do
+      post votes_path, params: { game_prompt_id: @game_prompt.id }
     end
+    assert_equal UserStatus::Voted, @user.reload.status
+    assert_equal RoomStatus::Results, @room.reload.status
   end
 
-  test "create should trigger VoteSubmittedJob after vote is created" do
-    assert_enqueued_with(job: VoteSubmittedJob) do
-      post votes_path, params: {
-        answer_id: @answer.id,
-        game_prompt_id: @game_prompt.id
-      }
-    end
-  end
+  # Ranked ballots
 
-  # Ranked voting tests
-
-  test "ranked voting creates votes with correct ranks" do
+  test "a complete ranked ballot stores every rank" do
     @room.update!(voting_style: "ranked_top_3")
-    # Create a second answer to rank
-    user2 = User.create!(name: "RankedUser2", room_id: @room.id)
-    answer2 = Answer.create!(
-      text: "Second answer",
-      user_id: user2.id,
-      game_id: @game.id,
-      game_prompt_id: @game_prompt.id
-    )
 
     assert_difference("Vote.count", 2) do
-      post "/vote", params: {
+      post votes_path, params: {
         game_prompt_id: @game_prompt.id,
-        rankings: { "1" => @answer.id.to_s, "2" => answer2.id.to_s }
+        rankings: { "1" => @answer3.id.to_s, "2" => @answer2.id.to_s, "3" => "" }
       }
     end
 
-    votes = Vote.where(user_id: @user.id, game_prompt_id: @game_prompt.id).order(:rank)
-    assert_equal 1, votes.first.rank
-    assert_equal @answer.id, votes.first.answer_id
-    assert_equal 2, votes.second.rank
-    assert_equal answer2.id, votes.second.answer_id
+    assert_equal [ [ 1, @answer3.id ], [ 2, @answer2.id ] ], player_votes.order(:rank).pluck(:rank, :answer_id)
+    assert_equal UserStatus::Voted, @user.reload.status
   end
 
-  test "ranked voting skips blank rank entries" do
+  test "a partial ranked ballot stores nothing and a complete retry succeeds" do
     @room.update!(voting_style: "ranked_top_3")
 
-    assert_difference("Vote.count", 1) do
-      post "/vote", params: {
-        game_prompt_id: @game_prompt.id,
-        rankings: { "1" => @answer.id.to_s, "2" => "", "3" => "" }
-      }
+    [
+      { "1" => @answer2.id.to_s, "2" => "" },
+      { "2" => @answer2.id.to_s, "3" => @answer3.id.to_s },
+      { "1" => @answer2.id.to_s, "2" => @answer2.id.to_s },
+      { "1" => @answer2.id.to_s, "2" => @own_answer.id.to_s }
+    ].each do |rankings|
+      assert_no_difference("Vote.count") do
+        post votes_path, params: { game_prompt_id: @game_prompt.id, rankings: rankings }
+      end
+      assert_redirected_to game_prompt_voting_path(@game_prompt)
+      assert_equal UserStatus::Voting, @user.reload.status
     end
 
-    vote = Vote.find_by(user_id: @user.id, game_prompt_id: @game_prompt.id)
-    assert_equal 1, vote.rank
-    assert_equal @answer.id, vote.answer_id
-  end
-
-  test "ranked voting duplicate submission redirects without creating new votes" do
-    @room.update!(voting_style: "ranked_top_3")
-    # Pre-create a ranked vote
-    Vote.create!(
-      answer_id: @answer.id,
-      user_id: @user.id,
-      game_id: @game.id,
+    post votes_path, params: {
       game_prompt_id: @game_prompt.id,
-      rank: 1,
-      vote_type: "player"
-    )
+      rankings: { "1" => @answer2.id.to_s, "2" => @answer3.id.to_s }
+    }
+    assert_equal 2, player_votes.count
+    assert_equal UserStatus::Voted, @user.reload.status
+  end
+
+  test "a repeated ranked submission keeps the first ballot" do
+    @room.update!(voting_style: "ranked_top_3")
+    rankings = { "1" => @answer2.id.to_s, "2" => @answer3.id.to_s }
+    post votes_path, params: { game_prompt_id: @game_prompt.id, rankings: rankings }
 
     assert_no_difference("Vote.count") do
-      post "/vote", params: {
-        game_prompt_id: @game_prompt.id,
-        rankings: { "1" => @answer.id.to_s }
-      }
+      post votes_path, params: { game_prompt_id: @game_prompt.id, rankings: { "1" => @answer3.id.to_s, "2" => @answer2.id.to_s } }
+    end
+    assert_equal [ @answer2.id, @answer3.id ], player_votes.order(:rank).pluck(:answer_id)
+  end
+end
+
+# Separate HTTP sessions on separate database connections submit the same
+# player's ballot at the same moment.
+class ConcurrentPlayerBallotTest < ActionDispatch::IntegrationTest
+  self.use_transactional_tests = false
+
+  setup do
+    suffix = SecureRandom.hex(4)
+    @room = Room.create!(code: "cb#{suffix}", status: RoomStatus::Voting, voting_style: "vote_once")
+    @story = Story.create!(title: "CB #{suffix}", text: "test", original_text: "test", published: true)
+    @game = Game.create!(story: @story, room: @room)
+    @editor = Editor.create!(username: "cb#{suffix}", email: "cb#{suffix}@test.com", password: "password123", password_confirmation: "password123")
+    @game_prompt = GamePrompt.create!(game: @game, order: 0, blank: Blank.create!(story: @story, tags: "noun"),
+      prompt: Prompt.create!(description: "CB #{suffix}", tags: "noun", creator: @editor))
+    @room.update!(current_game: @game)
+    @game.update!(current_game_prompt: @game_prompt)
+    @voter = User.create!(name: "CB1#{suffix}", room: @room, role: User::PLAYER, status: UserStatus::Voting)
+    @other = User.create!(name: "CB2#{suffix}", room: @room, role: User::PLAYER, status: UserStatus::Voting)
+    @third = User.create!(name: "CB3#{suffix}", room: @room, role: User::PLAYER, status: UserStatus::Voting)
+    @answer_b = Answer.create!(user: @other, game: @game, game_prompt: @game_prompt, text: "b")
+    @answer_c = Answer.create!(user: @third, game: @game, game_prompt: @game_prompt, text: "c")
+  end
+
+  teardown do
+    Vote.where(game: @game).delete_all
+    Answer.where(game: @game).delete_all
+    Session.where(user: [ @voter, @other, @third ]).delete_all
+    User.where(room: @room).delete_all
+    @room.update_columns(current_game_id: nil)
+    @game.update_columns(current_game_prompt_id: nil)
+    GamePrompt.where(game: @game).delete_all
+    @game.destroy
+    Prompt.where(creator: @editor).delete_all
+    Blank.where(story: @story).delete_all
+    @story.destroy
+    @editor.destroy
+    @room.destroy
+  end
+
+  test "overlapping submissions for different answers count once" do
+    sessions = 2.times.map do
+      session = ActionDispatch::Integration::Session.new(Rails.application)
+      session.post "/session/resume", params: { code: @room.code, name: @voter.name }
+      session
     end
 
-    assert_redirected_to controller: "game_prompts", action: "results", id: @game_prompt.id
+    arrivals = 0
+    mutex = Mutex.new
+    condition = ConditionVariable.new
+    original_call = PlayerBallotService.instance_method(:call)
+    PlayerBallotService.define_method(:call) do
+      mutex.synchronize do
+        arrivals += 1
+        condition.broadcast if arrivals == 2
+        Timeout.timeout(10) { condition.wait(mutex) until arrivals == 2 }
+      end
+      original_call.bind_call(self)
+    end
+
+    begin
+      threads = sessions.zip([ @answer_b, @answer_c ]).map do |session, answer|
+        Thread.new do
+          ActiveRecord::Base.connection_pool.with_connection do
+            session.post "/vote", params: { game_prompt_id: @game_prompt.id, answer_id: answer.id }
+            session.response.location
+          end
+        end
+      end
+      locations = threads.map(&:value)
+    ensure
+      PlayerBallotService.define_method(:call, original_call)
+    end
+
+    assert_equal 1, Vote.by_players.where(user: @voter, game_prompt: @game_prompt).count
+    assert locations.all? { |location| location.end_with?("/game_prompts/#{@game_prompt.id}/results") }
+    assert_equal UserStatus::Voted, @voter.reload.status
+    assert_equal [ 1, 3 ], @room.reload.vote_progress
   end
 end
 

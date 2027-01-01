@@ -114,23 +114,26 @@ class GamePromptsController < ApplicationController
       return
     end
 
-    exists = Vote.exists?(
-      user_id: @current_user.id,
-      game_prompt_id: params[:id]
-    )
-
-    # All answers have been collected, time to vote
-    if exists
-      Turbo::StreamsChannel.broadcast_replace_to(
-        "rooms:#{@current_room.id}:answers",
-        target: "user_list_user_#{@current_user.id}",
-        partial: "rooms/partials/user_with_status_item",
-        locals: { user: @current_user, completed: false, color: "blue" }
-      )
+    # A finalized ballot survives refreshes: never reopen it.
+    game_prompt_id = @game_prompt.id
+    if @current_user.voted? ||
+      Vote.by_players.exists?(user_id: @current_user.id, game_prompt_id: game_prompt_id)
+      turbo_nav_or_redirect_to game_prompt_results_path(game_prompt_id)
+      return
     end
 
-    @current_user.update!(status: UserStatus::Voting)
     @answers = @answers.reject { |ans| ans.user_id == @current_user.id }
+
+    # Nothing to choose: the empty ballot is already complete.
+    if @answers.empty?
+      GamePhasesService.new(@current_room).finalize_player_ballot(
+        @current_user, expected_game_id: @current_room.current_game_id, expected_game_prompt_id: game_prompt_id
+      )
+      turbo_nav_or_redirect_to game_prompt_results_path(game_prompt_id)
+      return
+    end
+
+    @current_user.update!(status: UserStatus::Voting) unless @current_user.status == UserStatus::Voting
   end
 
   def results

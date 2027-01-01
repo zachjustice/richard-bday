@@ -140,9 +140,9 @@ class GameFlowIntegrationTest < ActionDispatch::IntegrationTest
     resume_session_as(@room.code, @player1.name)
     post votes_path, params: { answer_id: answer2_p2.id, game_prompt_id: second_prompt.id }
 
-    # Mark one as winner (simulate results)
-    answer1_p2.update!(won: true)
-    @room.update!(status: RoomStatus::Results)
+    # The last ballot finalizes the round and selects exactly one winner
+    assert_equal RoomStatus::Results, @room.reload.status
+    assert_equal 1, Answer.where(game_prompt: second_prompt, won: true).count
 
     # Step 9: Advance to final results (no more prompts)
     resume_session_as(@room.code, @creator.name)

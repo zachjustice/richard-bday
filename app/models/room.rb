@@ -53,6 +53,26 @@ class Room < ApplicationRecord
     [ players.where(status: UserStatus::Answered).count, players.count ]
   end
 
+  # True while the given prompt of the given game is open for player ballots.
+  # Callers that write player votes should check this while holding the room lock.
+  def accepting_votes_for?(game_id, game_prompt_id)
+    status == RoomStatus::Voting &&
+      game_id.present? && current_game_id == game_id &&
+      current_game&.current_game_prompt_id == game_prompt_id
+  end
+
+  # [voted, total] for the voting "X of N done" counters.
+  def vote_progress
+    players = User.players.where(room: self)
+    [ players.where(status: UserStatus::Voted).count, players.count ]
+  end
+
+  # Number of choices a player's ballot must contain: one per rank, capped by
+  # how many answers from other players exist. Zero means the ballot is empty.
+  def required_ballot_size(eligible_answers_count)
+    [ eligible_answers_count, max_ranks ].min
+  end
+
   def ranked_voting?
     voting_style == "ranked_top_3"
   end

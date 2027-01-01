@@ -168,7 +168,7 @@ class GamePromptsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
   end
 
-  test "voting page renders even when vote already exists" do
+  test "voting page keeps a submitted ballot final on refresh" do
     # Room must be in Voting status to access voting page
     @room.update!(status: RoomStatus::Voting)
 
@@ -186,10 +186,36 @@ class GamePromptsControllerTest < ActionDispatch::IntegrationTest
       game_prompt_id: @game_prompt.id
     )
 
+    @user.update!(status: UserStatus::Voted)
+
     get "/game_prompts/#{@game_prompt.id}/voting"
 
-    # Page renders successfully (user can see voting page even if voted)
-    assert_response :success
+    assert_redirected_to "/game_prompts/#{@game_prompt.id}/results"
+    assert_equal UserStatus::Voted, @user.reload.status
+  end
+
+  test "voting page does not reopen a ballot whose status update is still queued" do
+    @room.update!(status: RoomStatus::Voting)
+    @user.update!(status: UserStatus::Voting)
+    answer = Answer.create!(user_id: users(:two).id, game_prompt_id: @game_prompt.id, game_id: @game.id, text: "Queued")
+    Vote.create!(user_id: @user.id, answer_id: answer.id, game_id: @game.id, game_prompt_id: @game_prompt.id)
+
+    get "/game_prompts/#{@game_prompt.id}/voting"
+
+    assert_redirected_to "/game_prompts/#{@game_prompt.id}/results"
+  end
+
+  test "voting page finalizes a player who has no answers to choose from" do
+    @room.update!(status: RoomStatus::Voting)
+    @user.update!(status: UserStatus::Voting)
+    Answer.where(game_prompt_id: @game_prompt.id).where.not(user_id: @user.id).delete_all
+    User.create!(name: "Host", room: @room, role: User::CREATOR)
+
+    get "/game_prompts/#{@game_prompt.id}/voting"
+
+    assert_redirected_to "/game_prompts/#{@game_prompt.id}/results"
+    assert_equal UserStatus::Voted, @user.reload.status
+    assert_equal RoomStatus::Results, @room.reload.status
   end
 
   test "voting should exclude current user's answer from voting options" do
