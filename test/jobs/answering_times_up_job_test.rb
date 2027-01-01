@@ -28,6 +28,8 @@ class AnsweringTimesUpJobTest < ActiveSupport::TestCase
 
   test "the answer deadline advances an incomplete round" do
     User.create!(name: "Late#{SecureRandom.hex(4)}", room: @room, role: User::PLAYER, status: UserStatus::Answering)
+    on_time = User.create!(name: "OnTime#{SecureRandom.hex(4)}", room: @room, role: User::PLAYER, status: UserStatus::Answered)
+    Answer.insert_all!([ { user_id: on_time.id, game_id: @game.id, game_prompt_id: @game_prompt.id, text: "ready", created_at: Time.current, updated_at: Time.current } ])
 
     AnsweringTimesUpJob.perform_now(@room, @game_prompt.id, @game.id)
 

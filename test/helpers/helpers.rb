@@ -71,8 +71,8 @@ class Helpers
     [ num_votes, players_without_votes.length ].min.times do |idx|
       user = players_without_votes[idx]
 
-      if room.ranked_voting?
-        max_ranks = [ room.max_ranks, answers.size ].min
+      if g.ranked_voting?
+        max_ranks = [ g.max_ranks, answers.size ].min
         ranked_answers = tie ? answers.first(max_ranks) : answers.sample(max_ranks)
         ranked_answers.each_with_index do |answer, rank_idx|
           Vote.create!(

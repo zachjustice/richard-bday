@@ -114,23 +114,34 @@ class GamePromptsController < ApplicationController
       return
     end
 
-    exists = Vote.exists?(
-      user_id: @current_user.id,
-      game_prompt_id: params[:id]
-    )
+    game_prompt_id = @game_prompt.id
+    game_id = nil
+    phase_open = false
+    ballot_complete = false
+    @current_room.with_lock do
+      game_id = @current_room.current_game_id
+      phase_open = @current_room.accepting_votes_for?(game_id, game_prompt_id)
+      next unless phase_open
 
-    # All answers have been collected, time to vote
-    if exists
-      Turbo::StreamsChannel.broadcast_replace_to(
-        "rooms:#{@current_room.id}:answers",
-        target: "user_list_user_#{@current_user.id}",
-        partial: "rooms/partials/user_with_status_item",
-        locals: { user: @current_user, completed: false, color: "blue" }
+      @current_user.reload
+      @answers = @answers.reject { |ans| ans.user_id == @current_user.id }
+      ballot_complete = @current_room.player_ballot_complete?(
+        user_id: @current_user.id, game_id: game_id, game_prompt_id: game_prompt_id
       )
+      @current_user.update!(status: UserStatus::Voting) unless ballot_complete || @current_user.status == UserStatus::Voting
     end
 
-    @current_user.update!(status: UserStatus::Voting)
-    @answers = @answers.reject { |ans| ans.user_id == @current_user.id }
+    unless phase_open
+      turbo_nav_or_redirect_to path_for_current_phase(@current_room, @current_user)
+      return
+    end
+
+    if ballot_complete
+      GamePhasesService.new(@current_room).finalize_player_ballot(
+        @current_user, expected_game_id: game_id, expected_game_prompt_id: game_prompt_id
+      )
+      turbo_nav_or_redirect_to game_prompt_results_path(game_prompt_id)
+    end
   end
 
   def results
@@ -152,7 +163,7 @@ class GamePromptsController < ApplicationController
   def tooltip
     @game_prompt = GamePrompt.find(params[:id])
     @answers = Answer.where(game_prompt_id: @game_prompt.id)
-    @votes = Vote.by_players.where(game_prompt_id: @game_prompt.id)
+    @votes = Vote.valid_player_votes(room: @game_prompt.game.room, game_prompt: @game_prompt)
 
     @votes_by_answer = @votes.group_by(&:answer_id)
 

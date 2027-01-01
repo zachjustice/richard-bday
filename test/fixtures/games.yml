@@ -3,7 +3,9 @@
 one:
   story: one
   room: one
+  voting_style: vote_once
 
 two:
   story: two
   room: two
+  voting_style: vote_once

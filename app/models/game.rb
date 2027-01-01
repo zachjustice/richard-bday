@@ -1,6 +1,9 @@
 class Game < ApplicationRecord
   validates :story_id, presence: true
   validates :room_id, presence: true
+  validates :voting_style, inclusion: { in: Room::VOTING_STYLES }
+
+  before_validation :snapshot_voting_style, on: :create
 
   belongs_to :story
   belongs_to :room
@@ -9,6 +12,46 @@ class Game < ApplicationRecord
   # but `belongs_to` really means the FK column is on the _this_ model.
   # which is the case- so use belongs_to instead of has_one
   belongs_to :current_game_prompt, class_name: "GamePrompt", optional: true
+
+  def ranked_voting?
+    voting_style == "ranked_top_3"
+  end
+
+  def vote_once?
+    voting_style == "vote_once"
+  end
+
+  def voting_config
+    Room::VOTING_STYLE_DEFAULTS[voting_style]
+  end
+
+  def max_ranks
+    voting_config["max_ranks"] || 1
+  end
+
+  def points_for_rank(rank)
+    return 1 if vote_once? || rank.nil?
+    voting_config.dig("points", rank.to_s) || 0
+  end
+
+  def required_ballot_size(eligible_answers_count)
+    [ eligible_answers_count, max_ranks ].min
+  end
+
+  # Saved player votes are final only when every required choice is valid.
+  def player_ballot_complete?(user_id:, game_prompt_id:)
+    eligible_answer_ids = Answer.where(game_id: id, game_prompt_id: game_prompt_id)
+      .where.not(user_id: user_id).pluck(:id)
+    required = required_ballot_size(eligible_answer_ids.size)
+    saved_votes = Vote.by_players.where(user_id: user_id, game_id: id, game_prompt_id: game_prompt_id)
+      .order(:rank).pluck(:rank, :answer_id)
+    return false unless saved_votes.size == required
+
+    saved_answer_ids = saved_votes.map(&:last)
+    return false unless saved_answer_ids.uniq.size == required && (saved_answer_ids - eligible_answer_ids).empty?
+
+    !ranked_voting? || saved_votes.map(&:first) == (1..required).to_a
+  end
 
   # Returns { winner_user_id:, audience_favorite_user_id: } for the most recent
   # round that has a winner. Used to decorate roaming avatars with crown/party hat.
@@ -72,6 +115,10 @@ class Game < ApplicationRecord
   end
 
   private
+
+  def snapshot_voting_style
+    self.voting_style ||= room&.voting_style
+  end
 
   def build_accolade_map
     # Post-game phases use credits accolades (podium + superlatives + crowd_pick).

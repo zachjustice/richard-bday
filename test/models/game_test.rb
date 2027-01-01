@@ -1,6 +1,15 @@
 require "test_helper"
 
 class GameTest < ActiveSupport::TestCase
+  test "game snapshots the room voting style when created" do
+    room = Room.create!(code: "gs#{SecureRandom.hex(4)}", voting_style: "ranked_top_3")
+    game = Game.create!(story: stories(:one), room: room)
+
+    assert_equal "ranked_top_3", game.reload.voting_style
+    room.update!(voting_style: "vote_once")
+    assert_equal "ranked_top_3", game.reload.voting_style
+  end
+
   test "last_round_accolades returns nil IDs when no rounds completed" do
     game = games(:one)
 

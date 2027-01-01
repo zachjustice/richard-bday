@@ -84,7 +84,9 @@ class CreditsService
   end
 
   def player_votes
-    @player_votes ||= @votes.select(&:player?)
+    @player_votes ||= @game_prompts.flat_map do |game_prompt|
+      Vote.valid_player_votes(room: @room, game_prompt: game_prompt).includes(answer: :user).to_a
+    end
   end
 
   def most_swear_words

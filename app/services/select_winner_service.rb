@@ -8,7 +8,7 @@ class SelectWinnerService
     Answer.transaction do
       return if Answer.lock.where(game_prompt: @game_prompt, won: true).exists?
 
-      votes = Vote.by_players.where(game_prompt_id: @game_prompt.id)
+      votes = Vote.valid_player_votes(room: @room, game_prompt: @game_prompt)
       answers = Answer.where(game_prompt_id: @game_prompt.id)
 
       points_by_answer = Hash.new(0)
