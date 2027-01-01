@@ -135,6 +135,12 @@ class CreditsServiceTest < ActiveSupport::TestCase
 
   # --- Spelling ---
 
+  test "the is a common word regardless of capitalization" do
+    Answer.create!(game_prompt: @gp1, game: @game, user: @user_a, text: "The world the world")
+
+    assert_nil CreditsService.new(@game).call[:most_spelling_mistakes]
+  end
+
   test "most_spelling_mistakes counts words not in dictionary" do
     Answer.create!(game_prompt: @gp1, game: @game, user: @user_a, text: "xyznotaword anothernotaword")
     Answer.create!(game_prompt: @gp1, game: @game, user: @user_b, text: "hello world")

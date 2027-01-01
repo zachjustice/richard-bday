@@ -1068,6 +1068,20 @@ class RoomsControllerStoryAndCreditsTest < ActionDispatch::IntegrationTest
     assert_response :success
   end
 
+  test "host and player credits describe word list matches and relative submission order" do
+    @room.update!(status: RoomStatus::Credits)
+    Answer.where(game: @game).first.update!(text: "the flibbertigibbet")
+
+    [ room_status_path(@room), room_game_credits_path(@room) ].each do |path|
+      get path
+      assert_response :success
+      assert_select "h3", "Word Explorer"
+      assert_select "p", /1 word\s+outside our common word list/
+      assert_select "h3", "Fashionably Late"
+      assert_select "p", /50%\s+average submission rank \(100% is last\)/
+    end
+  end
+
   test "game_credits action renders during Credits" do
     @room.update!(status: RoomStatus::Credits)
 

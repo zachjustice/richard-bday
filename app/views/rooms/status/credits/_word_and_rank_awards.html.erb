@@ -1,0 +1,17 @@
+<%= render "rooms/status/credits/superlative_card",
+    title: "Word Explorer",
+    icon_svg: '<svg class="w-8 h-8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M8 7h8M8 11h8M8 15h4"/></svg>',
+    winner: word_explorer,
+    stat_label: "outside our common word list",
+    stat_value: word_explorer && pluralize(word_explorer[:count], "word"),
+    color: "orange",
+    delay_index: 3 %>
+
+<%= render "rooms/status/credits/superlative_card",
+    title: "Fashionably Late",
+    icon_svg: '<svg class="w-8 h-8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="3"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg>',
+    winner: slowest_player,
+    stat_label: "average submission rank (100% is last)",
+    stat_value: slowest_player.present? ? "#{slowest_player[:avg_percentile]}%" : nil,
+    color: "indigo",
+    delay_index: 4 %>
