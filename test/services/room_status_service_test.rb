@@ -203,7 +203,7 @@ class RoomStatusServicePhaseDataTest < ActiveSupport::TestCase
     assert_includes story_ids, @story.id
   end
 
-  test "fetch_users excludes Creator-prefixed users" do
+  test "fetch_users includes Creator-prefixed players but excludes the creator" do
     @room.update!(status: RoomStatus::WaitingRoom)
     # @creator has name "Creator-PH..." and role CREATOR
     # Also create a player whose name starts with "Creator-" to test the filter
@@ -212,7 +212,8 @@ class RoomStatusServicePhaseDataTest < ActiveSupport::TestCase
     result = RoomStatusService.new(@room).call
 
     user_names = result[:users].map(&:name)
-    assert_not user_names.any? { |n| n.starts_with?("Creator-") }, "Users starting with Creator- should be filtered out"
+    assert_includes user_names, sneaky.name
+    assert_not_includes user_names, @creator.name
     assert_includes user_names, @player1.name
   end
 

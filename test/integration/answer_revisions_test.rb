@@ -18,7 +18,7 @@ class AnswerRevisionsTest < ActionDispatch::IntegrationTest
 
     @creator = User.create!(name: "Creator-ar#{suffix}", room: @room, role: User::CREATOR)
     @player = User.create!(name: "ArOne#{suffix}", room: @room, role: User::PLAYER, status: UserStatus::Answering)
-    @other = User.create!(name: "ArTwo#{suffix}", room: @room, role: User::PLAYER, status: UserStatus::Answering)
+    @other = User.create!(name: "Creator-ArTwo#{suffix}", room: @room, role: User::PLAYER, status: UserStatus::Answering)
 
     @host = open_session
     @host.resume_session_as(@room.code, @creator.name)
@@ -76,6 +76,40 @@ class AnswerRevisionsTest < ActionDispatch::IntegrationTest
     assert_equal "cat", answer.text
     assert_equal 3, answer.revision
     assert_counts_agree(1)
+  end
+
+  test "a reopen broadcast before the older job publishes keeps the player answering" do
+    post "/answer", params: { prompt_id: @game_prompt.id, text: "cat" }
+    submitted_answer = answer
+    job_room = submitted_answer.game.room
+    original_lock = Room.instance_method(:with_lock)
+    reopened = false
+    user_events = []
+    counts = []
+
+    Turbo::StreamsChannel.stub(:broadcast_replace_to, proc { |*args, **options|
+      user_events << options[:locals][:completed] if options[:target] == "user_list_user_#{@player.id}"
+    }) do
+      Turbo::StreamsChannel.stub(:broadcast_action_to, proc { |*args, **options|
+        counts << options[:html] if options[:target] == "players-done-count"
+      }) do
+        job_room.stub(:with_lock, proc { |*args, &block|
+          result = original_lock.bind_call(job_room, *args, &block)
+          unless reopened
+            reopened = true
+            post change_answer_path(@game_prompt)
+          end
+          result
+        }) do
+          AnswerSubmittedJob.perform_now(submitted_answer, submitted_answer.revision)
+        end
+      end
+    end
+
+    assert reopened
+    assert_equal UserStatus::Answering, @player.reload.status
+    assert_equal [ false ], user_events
+    assert_equal [ "0 of 2" ], counts
   end
 
   test "a closed round rejects new and changed answers" do

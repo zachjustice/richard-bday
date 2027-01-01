@@ -110,6 +110,34 @@ class AnswerSubmittedJobTest < ActiveSupport::TestCase
     assert_equal UserStatus::Answering, @user1.reload.status
   end
 
+  test "a legacy job without a revision cannot mark a reopened answer as answered" do
+    @answer1.update_columns(revision: 1)
+    @user1.update!(status: UserStatus::Answering)
+
+    AnswerSubmittedJob.perform_now(@answer1)
+
+    assert_equal UserStatus::Answering, @user1.reload.status
+  end
+
+  test "a reopen after the job counts everyone prevents voting" do
+    @user1.update!(status: UserStatus::Answered)
+    answer2 = Answer.create!(game_prompt: @game_prompt, game: @game, user: @user2, text: "world")
+    service = GamePhasesService.new(@room)
+
+    GamePhasesService.stub(:new, proc { |_room|
+      @room.with_lock do
+        @answer1.update_columns(revision: @answer1.reload.revision + 1)
+        @user1.update!(status: UserStatus::Answering)
+      end
+      service
+    }) do
+      AnswerSubmittedJob.perform_now(answer2, answer2.revision)
+    end
+
+    assert_equal RoomStatus::Answering, @room.reload.status
+    assert_equal UserStatus::Answering, @user1.reload.status
+  end
+
   test "the job for the current revision marks the player answered" do
     @answer1.update!(text: "hello", revision: @answer1.revision + 1)
 

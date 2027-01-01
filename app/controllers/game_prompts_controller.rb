@@ -35,21 +35,25 @@ class GamePromptsController < ApplicationController
 
     game_prompt_id = params[:id].to_i
     reopened = false
-    answered_users = users_in_room = nil
+    reopened_revision = nil
+    game_id = nil
 
     @current_room.with_lock do
       next unless @current_room.accepting_answers_for?(@current_room.current_game_id, game_prompt_id)
 
+      game_id = @current_room.current_game_id
+
       # Invalidate any queued AnswerSubmittedJob for the previous submission so
       # it cannot flip this player back to Answered. update_all skips the
       # after_commit hook, so reopening does not enqueue a new job.
-      Answer.where(
+      answer_scope = Answer.where(
         game_prompt_id: game_prompt_id,
         user_id: @current_user.id,
-        game_id: @current_room.current_game_id
-      ).update_all([ "revision = revision + 1, updated_at = ?", Time.current ])
+        game_id: game_id
+      )
+      answer_scope.update_all([ "revision = revision + 1, updated_at = ?", Time.current ])
+      reopened_revision = answer_scope.pick(:revision)
       @current_user.update!(status: UserStatus::Answering)
-      answered_users, users_in_room = @current_room.answer_progress
       reopened = true
     end
 
@@ -58,28 +62,41 @@ class GamePromptsController < ApplicationController
       return turbo_nav_or_redirect_to path_for_current_phase(@current_room, @current_user)
     end
 
-    Turbo::StreamsChannel.broadcast_replace_to(
-      "rooms:#{@current_room.id}:answers",
-      target: "user_list_user_#{@current_user.id}",
-      partial: "rooms/partials/user_with_status_item",
-      locals: { user: @current_user, completed: false, color: "blue" }
-    )
+    # The reopen has committed. Read a fresh status and count while holding
+    # the same lock as answer jobs, so an older event cannot publish afterward.
+    @current_room.with_lock do
+      next unless @current_room.accepting_answers_for?(game_id, game_prompt_id)
+      next unless Answer.where(
+        game_prompt_id: game_prompt_id,
+        user_id: @current_user.id,
+        game_id: game_id
+      ).pick(:revision) == reopened_revision
 
-    # Update roaming avatar status badge (Discord)
-    Turbo::StreamsChannel.broadcast_replace_to(
-      "rooms:#{@current_room.id}:avatar-status",
-      target: "waiting_room_user_#{@current_user.id}",
-      partial: "rooms/partials/user_list_item",
-      locals: { user: @current_user }
-    )
+      @current_user.reload
+      next unless @current_user.status == UserStatus::Answering
 
-    # Update "X of N done" counter
-    Turbo::StreamsChannel.broadcast_action_to(
-      "rooms:#{@current_room.id}:avatar-status",
-      action: :update,
-      target: "players-done-count",
-      html: "#{answered_users} of #{users_in_room}"
-    )
+      answered_users, users_in_room = @current_room.answer_progress
+      Turbo::StreamsChannel.broadcast_replace_to(
+        "rooms:#{@current_room.id}:answers",
+        target: "user_list_user_#{@current_user.id}",
+        partial: "rooms/partials/user_with_status_item",
+        locals: { user: @current_user, completed: false, color: "blue" }
+      )
+
+      Turbo::StreamsChannel.broadcast_replace_to(
+        "rooms:#{@current_room.id}:avatar-status",
+        target: "waiting_room_user_#{@current_user.id}",
+        partial: "rooms/partials/user_list_item",
+        locals: { user: @current_user }
+      )
+
+      Turbo::StreamsChannel.broadcast_action_to(
+        "rooms:#{@current_room.id}:avatar-status",
+        action: :update,
+        target: "players-done-count",
+        html: "#{answered_users} of #{users_in_room}"
+      )
+    end
 
     turbo_nav_or_redirect_to game_prompt_path(game_prompt_id)
   end
