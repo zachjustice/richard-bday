@@ -10,7 +10,8 @@ class VoteSubmittedJob < ApplicationJob
     # if the room is in "Answering" status, return early.
     # if the room has moved on passed the game_prompt for which the answer was submitted, return early.
     room.reload
-    if room.status != RoomStatus::Voting || room.current_game.current_game_prompt_id != vote.game_prompt_id
+    if room.status != RoomStatus::Voting || room.current_game_id != vote.game_id ||
+      room.current_game&.current_game_prompt_id != vote.game_prompt_id
       return
     end
 
@@ -59,8 +60,7 @@ class VoteSubmittedJob < ApplicationJob
 
     # Check if its time to view the results!
     if voted_users >= users_in_room && room.status == RoomStatus::Voting
-      SelectWinnerService.new(room.current_game.current_game_prompt, room).call
-      GamePhasesService.new(room).move_to_results
+      GamePhasesService.new(room).move_to_results(expected_game_id: vote.game_id, expected_game_prompt_id: vote.game_prompt_id)
     end
   end
 end

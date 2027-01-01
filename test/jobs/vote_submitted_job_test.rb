@@ -129,18 +129,14 @@ class VoteSubmittedJobTest < ActiveSupport::TestCase
     assert_not move_called
   end
 
-  test "SelectWinnerService is called before move_to_results when all players voted" do
+  test "selects the winner as part of the Results transition when all players voted" do
     @user1.update!(status: UserStatus::Voted)
     vote = Vote.create!(user: @user2, answer: @answer1, game: @game, game_prompt: @game_prompt)
 
-    call_order = []
-    SelectWinnerService.stub_any_instance(:call, proc { call_order << :select_winner }) do
-      GamePhasesService.stub_any_instance(:move_to_results, proc { call_order << :move_to_results }) do
-        VoteSubmittedJob.perform_now(vote)
-      end
-    end
+    VoteSubmittedJob.perform_now(vote)
 
-    assert_equal [ :select_winner, :move_to_results ], call_order
+    assert_equal RoomStatus::Results, @room.reload.status
+    assert Answer.where(game_prompt: @game_prompt, won: true).exists?
   end
 
   test "ranked voting with max_ranks exceeding available answers uses answers_count as required_ranks" do

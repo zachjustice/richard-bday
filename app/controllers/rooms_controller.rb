@@ -507,7 +507,7 @@ class RoomsController < ApplicationController
     next_game_phase_time = Time.now + room.time_to_answer_seconds + GameConstants::COUNTDOWN_FORGIVENESS_SECONDS
 
     # Start timer for answers
-    job = AnsweringTimesUpJob.set(wait_until: next_game_phase_time).perform_later(room, next_game_prompt_id)
+    job = AnsweringTimesUpJob.set(wait_until: next_game_phase_time).perform_later(room, next_game_prompt_id, room.current_game_id)
     room.current_game.update!(
       current_game_prompt_id: next_game_prompt_id,
       next_game_phase_time: next_game_phase_time,
