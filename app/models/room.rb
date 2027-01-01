@@ -73,6 +73,19 @@ class Room < ApplicationRecord
     [ eligible_answers_count, max_ranks ].min
   end
 
+  # A saved player ballot is final only when it has every required choice.
+  # Call while holding the room lock when using this to decide whether to write.
+  def player_ballot_complete?(user_id:, game_id:, game_prompt_id:)
+    eligible_count = Answer.where(game_id: game_id, game_prompt_id: game_prompt_id)
+      .where.not(user_id: user_id).count
+    required = required_ballot_size(eligible_count)
+    return true if required.zero?
+
+    ranks = Vote.by_players.where(user_id: user_id, game_id: game_id, game_prompt_id: game_prompt_id)
+      .order(:rank).pluck(:rank)
+    ranked_voting? ? ranks == (1..required).to_a : ranks.size == 1
+  end
+
   def ranked_voting?
     voting_style == "ranked_top_3"
   end

@@ -12,6 +12,7 @@ class PlayerBallotService
   SELF_VOTE = "You can't vote for your own answer."
   MISMATCH = "That answer isn't part of this round."
   REPEATED = "Each answer can only be ranked once."
+  INELIGIBLE = "Only active players in this room can vote."
 
   def initialize(room:, user:, game_prompt_id:, answer_id: nil, rankings: nil)
     @room = room
@@ -32,7 +33,18 @@ class PlayerBallotService
         next
       end
 
-      if Vote.by_players.exists?(user_id: @user.id, game_prompt_id: @game_prompt_id)
+      @user.reload
+      unless @user.player? && @user.is_active && @user.room_id == @room.id
+        result = Rejected.new(error: INELIGIBLE, closed: true)
+        next
+      end
+
+      existing_votes = Vote.by_players.where(
+        user_id: @user.id, game_id: game_id, game_prompt_id: @game_prompt_id
+      )
+      if existing_votes.exists? && @room.player_ballot_complete?(
+        user_id: @user.id, game_id: game_id, game_prompt_id: @game_prompt_id
+      )
         result = Accepted.new(duplicate: true)
         next
       end
@@ -49,6 +61,9 @@ class PlayerBallotService
         next
       end
 
+      # A prior controller could save only rank one. Replace that partial
+      # ballot after validating the full retry, in this locked transaction.
+      existing_votes.delete_all
       choices.each_with_index do |answer_id, index|
         Vote.create!(
           answer_id: answer_id,

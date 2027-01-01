@@ -80,10 +80,10 @@ class GamePhasesService
       next if user.status == UserStatus::Voted
       next unless user.player? && user.is_active
 
-      eligible = Answer.where(game_id: expected_game_id, game_prompt_id: expected_game_prompt_id)
-        .where.not(user_id: user.id).count
-      submitted = Vote.by_players.where(user_id: user.id, game_prompt_id: expected_game_prompt_id).count
-      next if submitted < @room.required_ballot_size(eligible)
+      next unless user.room_id == @room.id
+      next unless @room.player_ballot_complete?(
+        user_id: user.id, game_id: expected_game_id, game_prompt_id: expected_game_prompt_id
+      )
 
       user.update!(status: UserStatus::Voted)
       voted, total = @room.vote_progress

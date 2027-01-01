@@ -127,6 +127,12 @@ class VotesControllerTest < ActionDispatch::IntegrationTest
     [ @player2, @player3 ].each { |p| p.update!(status: UserStatus::Voted) }
 
     assert_no_difference("Vote.count") do
+      post votes_path, params: { game_prompt_id: @game_prompt.id, answer_id: @own_answer.id }
+    end
+    assert_redirected_to game_prompt_voting_path(@game_prompt)
+    assert_equal PlayerBallotService::SELF_VOTE, flash[:alert]
+
+    assert_no_difference("Vote.count") do
       post votes_path, params: { game_prompt_id: @game_prompt.id }
     end
     assert_equal UserStatus::Voted, @user.reload.status
@@ -171,6 +177,58 @@ class VotesControllerTest < ActionDispatch::IntegrationTest
     }
     assert_equal 2, player_votes.count
     assert_equal UserStatus::Voted, @user.reload.status
+  end
+
+  test "voting page keeps a persisted partial ranked ballot open" do
+    @room.update!(voting_style: "ranked_top_3")
+    Vote.create!(user: @user, answer: @answer2, game: @game, game_prompt: @game_prompt,
+      rank: 1, vote_type: "player")
+
+    get game_prompt_voting_path(@game_prompt)
+
+    assert_response :success
+    assert_equal UserStatus::Voting, @user.reload.status
+  end
+
+  test "a persisted partial ranked ballot survives an invalid retry and accepts a complete one" do
+    @room.update!(voting_style: "ranked_top_3")
+    Vote.create!(user: @user, answer: @answer2, game: @game, game_prompt: @game_prompt,
+      rank: 1, vote_type: "player")
+
+    post votes_path, params: {
+      game_prompt_id: @game_prompt.id,
+      rankings: { "1" => @answer3.id.to_s, "2" => @own_answer.id.to_s }
+    }
+    assert_redirected_to game_prompt_voting_path(@game_prompt)
+    assert_equal [ [ 1, @answer2.id ] ], player_votes.order(:rank).pluck(:rank, :answer_id)
+
+    post votes_path, params: {
+      game_prompt_id: @game_prompt.id,
+      rankings: { "1" => @answer3.id.to_s, "2" => @answer2.id.to_s }
+    }
+
+    assert_redirected_to game_prompt_results_path(@game_prompt)
+    assert_equal [ [ 1, @answer3.id ], [ 2, @answer2.id ] ], player_votes.order(:rank).pluck(:rank, :answer_id)
+    assert_equal UserStatus::Voted, @user.reload.status
+  end
+
+  test "creator inactive player and player from another room cannot submit player votes" do
+    creator = User.create!(name: "BallotHost", room: @room, role: User::CREATOR)
+    outsider = users(:two)
+    @player2.update!(is_active: false)
+
+    [ creator, @player2 ].each do |user|
+      resume_session_as(@room.code, user.name)
+      assert_no_difference("Vote.count") do
+        post votes_path, params: { game_prompt_id: @game_prompt.id, answer_id: @answer3.id }
+      end
+      assert_empty player_votes(user)
+    end
+
+    result = PlayerBallotService.new(room: @room, user: outsider, game_prompt_id: @game_prompt.id,
+      answer_id: @answer3.id).call
+    assert_instance_of PlayerBallotService::Rejected, result
+    assert_empty player_votes(outsider)
   end
 
   test "a repeated ranked submission keeps the first ballot" do
@@ -221,6 +279,52 @@ class ConcurrentPlayerBallotTest < ActionDispatch::IntegrationTest
     @story.destroy
     @editor.destroy
     @room.destroy
+  end
+
+  test "voting GET cannot overwrite a ballot finalized by a concurrent POST" do
+    @voter.update_columns(status: UserStatus::Answering)
+    page = ActionDispatch::Integration::Session.new(Rails.application)
+    ballot = ActionDispatch::Integration::Session.new(Rails.application)
+    [ page, ballot ].each { |session| session.post "/session/resume", params: { code: @room.code, name: @voter.name } }
+
+    entered = Queue.new
+    release = Queue.new
+    finished = Queue.new
+    voter_id = @voter.id
+    original_update = User.instance_method(:update!)
+    User.define_method(:update!) do |attributes|
+      if id == voter_id && attributes[:status] == UserStatus::Voting
+        entered << true
+        release.pop
+      end
+      original_update.bind_call(self, attributes)
+    end
+
+    begin
+      page_request = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection { page.get "/game_prompts/#{@game_prompt.id}/voting" }
+      end
+      Timeout.timeout(10) { entered.pop }
+      ballot_request = Thread.new do
+        ActiveRecord::Base.connection_pool.with_connection do
+          ballot.post "/vote", params: { game_prompt_id: @game_prompt.id, answer_id: @answer_b.id }
+          finished << true
+        end
+      end
+      begin
+        Timeout.timeout(1) { finished.pop }
+      rescue Timeout::Error
+        # The room lock keeps the POST pending until the GET releases it.
+      end
+    ensure
+      release << true
+      page_request&.value
+      ballot_request&.value
+      User.define_method(:update!, original_update)
+    end
+
+    assert_equal UserStatus::Voted, @voter.reload.status
+    assert_equal 1, Vote.by_players.where(user: @voter, game_prompt: @game_prompt).count
   end
 
   test "overlapping submissions for different answers count once" do

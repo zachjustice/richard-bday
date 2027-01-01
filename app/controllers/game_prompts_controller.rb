@@ -114,26 +114,34 @@ class GamePromptsController < ApplicationController
       return
     end
 
-    # A finalized ballot survives refreshes: never reopen it.
     game_prompt_id = @game_prompt.id
-    if @current_user.voted? ||
-      Vote.by_players.exists?(user_id: @current_user.id, game_prompt_id: game_prompt_id)
-      turbo_nav_or_redirect_to game_prompt_results_path(game_prompt_id)
+    game_id = nil
+    phase_open = false
+    ballot_complete = false
+    @current_room.with_lock do
+      game_id = @current_room.current_game_id
+      phase_open = @current_room.accepting_votes_for?(game_id, game_prompt_id)
+      next unless phase_open
+
+      @current_user.reload
+      @answers = @answers.reject { |ans| ans.user_id == @current_user.id }
+      ballot_complete = @current_room.player_ballot_complete?(
+        user_id: @current_user.id, game_id: game_id, game_prompt_id: game_prompt_id
+      )
+      @current_user.update!(status: UserStatus::Voting) unless ballot_complete || @current_user.status == UserStatus::Voting
+    end
+
+    unless phase_open
+      turbo_nav_or_redirect_to path_for_current_phase(@current_room, @current_user)
       return
     end
 
-    @answers = @answers.reject { |ans| ans.user_id == @current_user.id }
-
-    # Nothing to choose: the empty ballot is already complete.
-    if @answers.empty?
+    if ballot_complete
       GamePhasesService.new(@current_room).finalize_player_ballot(
-        @current_user, expected_game_id: @current_room.current_game_id, expected_game_prompt_id: game_prompt_id
+        @current_user, expected_game_id: game_id, expected_game_prompt_id: game_prompt_id
       )
       turbo_nav_or_redirect_to game_prompt_results_path(game_prompt_id)
-      return
     end
-
-    @current_user.update!(status: UserStatus::Voting) unless @current_user.status == UserStatus::Voting
   end
 
   def results
