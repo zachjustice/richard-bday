@@ -8,7 +8,10 @@
     <div class="text-center mb-8">
       <h1 class="form-header max-sm:text-2xl">Join a Game</h1>
       <div class="text-base max-sm:text-sm text-accent-secondary mb-2">
-        <% if @room&.current_game&.current_game_prompt && (Time.now - @room.created_at) < 1.day %>
+        <% if @hosting && @room && (@room.created_at > 1.day.ago || @room.code == params[:code]&.downcase) %>
+          <span>You're hosting <%= @room.code.upcase %>. To play in that game, join from another browser or device.</span>
+          <p class="font-bold"><%= link_to "Return to host screen", room_status_path(@room) %></p>
+        <% elsif @room&.current_game&.current_game_prompt && (Time.now - @room.created_at) < 1.day %>
           <span>It looks like you're already in a game.</span>
           <p class="font-bold"><%= link_to "Rejoin?", controller: "game_prompts", action: "show", id: @room.current_game.current_game_prompt %></p>
         <% elsif @room.present? && (Time.now - @room.created_at) < 1.day %>
