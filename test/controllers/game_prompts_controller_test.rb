@@ -280,6 +280,17 @@ class GamePromptsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
   end
 
+  test "navigator results advance form names the round on screen" do
+    @user.update!(role: User::NAVIGATOR)
+    @room.update!(status: RoomStatus::Results)
+
+    get "/game_prompts/#{@game_prompt.id}/results"
+
+    assert_response :success
+    assert_select "form[action=?] input[type=hidden][name=game_prompt_id][value=?]",
+      "/rooms/#{@room.id}/next", @game_prompt.id.to_s
+  end
+
   test "results should redirect to show when room status is Answering" do
     @room.update!(status: RoomStatus::Answering)
 

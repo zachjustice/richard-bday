@@ -1,3 +1,4 @@
+require "minitest/mock"
 require "test_helper"
 
 # Regression coverage for room lifecycle transitions (issue #59): a rejected or
@@ -71,18 +72,141 @@ class RoomLifecycleTransitionsTest < ActionDispatch::IntegrationTest
   test "a repeated next click advances exactly one round" do
     start_game
     @room.update!(status: RoomStatus::Results)
+    first_prompt_id = @room.current_game.current_game_prompt_id
 
-    post next_room_path(@room)
+    post next_room_path(@room), params: { game_prompt_id: first_prompt_id }
     @room.reload
     second_prompt_id = @room.current_game.current_game_prompt_id
     assert_equal 1, @room.current_game.current_game_prompt.order
+    snapshot = room_snapshot
+
+    post next_room_path(@room), params: { game_prompt_id: first_prompt_id }
+
+    assert_redirected_to room_status_path(@room)
+    assert_equal snapshot, room_snapshot
+    assert_equal second_prompt_id, @room.reload.current_game.current_game_prompt_id
+  end
+
+  #################################################
+  # Issue #60: each round advances once
+  #################################################
+
+  test "repeated advances for one round preserve the first deadline" do
+    start_game
+    @room.update!(status: RoomStatus::Results)
+    first_prompt_id = @room.current_game.current_game_prompt_id
+
+    # The host's auto-advance and the navigator's click both name round 1.
+    assert_enqueued_jobs 1, only: AnsweringTimesUpJob do
+      post next_room_path(@room), params: { game_prompt_id: first_prompt_id }
+      @deadline = @room.reload.current_game.next_game_phase_time
+      @timer_job_id = @room.current_game.answering_timer_job_id
+      post next_room_path(@room), params: { game_prompt_id: first_prompt_id }
+    end
+
+    game = @room.reload.current_game
+    assert_equal RoomStatus::Answering, @room.status
+    assert_equal 1, game.current_game_prompt.order
+    assert_equal @deadline, game.next_game_phase_time
+    assert_equal @timer_job_id, game.answering_timer_job_id
+  end
+
+  test "a delayed advance from an earlier round does not skip the current round" do
+    start_game
+    @room.update!(status: RoomStatus::Results)
+    first_prompt_id = @room.current_game.current_game_prompt_id
+    post next_room_path(@room), params: { game_prompt_id: first_prompt_id }
+
+    # Round 2 plays out and reaches Results before the stale request lands.
+    @room.reload.update!(status: RoomStatus::Results)
+    second_prompt_id = @room.current_game.current_game_prompt_id
+    deadline = @room.current_game.next_game_phase_time
+    snapshot = room_snapshot
+
+    assert_no_enqueued_jobs only: AnsweringTimesUpJob do
+      post next_room_path(@room), params: { game_prompt_id: first_prompt_id }
+    end
+
+    assert_redirected_to room_status_path(@room)
+    assert_equal snapshot, room_snapshot
+    assert_equal RoomStatus::Results, @room.status
+    assert_equal second_prompt_id, @room.current_game.current_game_prompt_id
+    assert_equal deadline, @room.current_game.next_game_phase_time
+
+    # The advance for the round actually on screen still works.
+    post next_room_path(@room), params: { game_prompt_id: second_prompt_id }
+    assert_not_equal RoomStatus::Results, @room.reload.status
+  end
+
+  test "an advance that names no round is rejected" do
+    start_game
+    @room.update!(status: RoomStatus::Results)
     snapshot = room_snapshot
 
     post next_room_path(@room)
 
     assert_redirected_to room_status_path(@room)
     assert_equal snapshot, room_snapshot
-    assert_equal second_prompt_id, @room.reload.current_game.current_game_prompt_id
+  end
+
+  test "Discord results include the current round ID in the navigator advance form" do
+    make_discord_room
+    start_game
+    @room.update!(status: RoomStatus::Results)
+    prompt_id = @room.current_game.current_game_prompt_id
+
+    get game_prompt_results_path(prompt_id), headers: @discord_headers
+
+    assert_response :success
+    assert_select "form[action=?] input[type=hidden][name=game_prompt_id][value=?]",
+      next_room_path(@room), prompt_id.to_s, count: 1
+  end
+
+  test "a paused host timer lets the navigator advance once and its late submit is ignored" do
+    start_game
+    navigator = User.create!(name: "Nav#{SecureRandom.hex(3)}", room: @room, role: User::NAVIGATOR)
+    @room.update!(status: RoomStatus::Results)
+    first_prompt_id = @room.current_game.current_game_prompt_id
+
+    # While the host's countdown is paused, the navigator advances.
+    resume_session_as(@room.code, navigator.name)
+    post next_room_path(@room), params: { game_prompt_id: first_prompt_id }
+    assert_equal 1, @room.reload.current_game.current_game_prompt.order
+    snapshot = room_snapshot
+
+    # The host resumes and the stale countdown submits for round 1.
+    resume_session_as(@room.code, @creator.name)
+    post next_room_path(@room), params: { game_prompt_id: first_prompt_id }
+
+    assert_equal snapshot, room_snapshot
+  end
+
+  test "the last round reaches the story exactly once" do
+    start_game
+    game = @room.current_game
+    last_order = GamePrompt.where(game: game).maximum(:order)
+    while game.reload.current_game_prompt.order < last_order
+      @room.reload.update!(status: RoomStatus::Results)
+      post next_room_path(@room), params: { game_prompt_id: game.current_game_prompt_id }
+    end
+    @room.reload.update!(status: RoomStatus::Results)
+    last_prompt_id = game.reload.current_game_prompt_id
+
+    story_navigations = 0
+    original = Turbo::StreamsChannel.method(:broadcast_action_to)
+    count_story = lambda do |stream, **opts|
+      story_navigations += 1 if opts[:action] == :navigate && opts[:target] == "/rooms/#{@room.id}/story"
+      original.call(stream, **opts)
+    end
+
+    Turbo::StreamsChannel.stub(:broadcast_action_to, count_story) do
+      2.times { post next_room_path(@room), params: { game_prompt_id: last_prompt_id } }
+    end
+
+    assert_equal 1, story_navigations
+    @room.reload
+    assert_equal RoomStatus::FinalResults, @room.status
+    assert_equal last_prompt_id, @room.current_game.current_game_prompt_id
   end
 
   test "next is rejected while players are still answering or voting" do
@@ -92,7 +216,7 @@ class RoomLifecycleTransitionsTest < ActionDispatch::IntegrationTest
       @room.update!(status: phase)
       snapshot = room_snapshot
 
-      post next_room_path(@room)
+      post next_room_path(@room), params: { game_prompt_id: @room.reload.current_game.current_game_prompt_id }
 
       assert_redirected_to room_status_path(@room)
       assert_equal snapshot, room_snapshot, "next changed the room during #{phase}"
@@ -256,7 +380,7 @@ class RoomLifecycleTransitionsTest < ActionDispatch::IntegrationTest
       Answer.create!(text: "answer", user: @player, game: game,
         game_prompt: game.reload.current_game_prompt, won: true)
       @room.reload.update!(status: RoomStatus::Results)
-      post next_room_path(@room)
+      post next_room_path(@room), params: { game_prompt_id: @room.reload.current_game.current_game_prompt_id }
     end
     assert_equal RoomStatus::FinalResults, @room.reload.status
 

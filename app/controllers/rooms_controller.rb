@@ -136,11 +136,16 @@ class RoomsController < ApplicationController
     room = Room.find(params[:id])
     next_game_prompt_id = nil
 
-    # Only Results may advance. A repeated click finds the room already in
-    # Answering (or FinalResults) and is rejected instead of skipping a round.
+    # Only Results may advance, and only from the round the request was made
+    # on. A repeated click finds the room already in Answering (or
+    # FinalResults); a delayed one (a double click, the host's auto-advance
+    # timer racing the navigator) names a round that is no longer current.
+    # Both are rejected instead of skipping a round.
+    expected_game_prompt_id = params[:game_prompt_id].to_s
     moved = transition_room(room, from: RoomStatus::Results) do
       game = room.current_game
       raise ActiveRecord::Rollback unless game&.current_game_prompt
+      raise ActiveRecord::Rollback unless game.current_game_prompt_id.to_s == expected_game_prompt_id
 
       next_game_prompt_id = GamePrompt.find_by(game_id: game.id, order: game.current_game_prompt.order + 1)&.id
       if next_game_prompt_id.nil?
