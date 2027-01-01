@@ -4,14 +4,22 @@ import "@rails/request.js"
 
 import "controllers"
 import $ from 'jquery';
-import { visitPhase } from "lib/navigate_dedupe"
+import { visitPhase, parseVersion } from "lib/navigate_dedupe"
 
 // export for others scripts to use
 window.$ = $;
 window.jQuery = $;
 
+// Phase broadcasts carry the room's phase version; direct replies to a
+// request do not and are always followed.
 Turbo.StreamActions.navigate = function () {
-  visitPhase(this.target)
+  const version = parseVersion(this.getAttribute("phase-version"))
+  const roomId = parseVersion(this.getAttribute("room-id"))
+  if (version == null || roomId == null) {
+    visitPhase(this.target)
+  } else {
+    visitPhase(this.target, { source: "broadcast", roomId, version })
+  }
 }
 
 // Register custom Turbo Stream actions for modal

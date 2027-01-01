@@ -1,0 +1,10 @@
+<%# locals: (submitted_phase: nil) %>
+<%# Subscribes to phase broadcasts and re-checks this player's destination
+    whenever the stream (re)connects. The rendered phase version lets the
+    client ignore broadcasts and replies for phases it has already passed. %>
+<%= turbo_stream_from "rooms:#{@current_room.id}:nav-updates", data: { nav_updates: true } %>
+<div hidden
+     data-controller="navigation-check"
+     data-navigation-check-room-id-value="<%= @current_room.id %>"
+     data-navigation-check-phase-version-value="<%= @current_room.phase_version %>"
+     <% if submitted_phase.present? %>data-navigation-check-submitted-phase-value="<%= submitted_phase %>"<% end %>></div>

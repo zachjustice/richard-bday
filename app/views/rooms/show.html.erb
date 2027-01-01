@@ -1,5 +1,5 @@
 <% if discord_authenticated? %>
-  <%= turbo_stream_from "rooms:#{@current_room.id}:nav-updates" %>
+  <%= render "shared/phase_navigation" %>
   <%= turbo_stream_from "rooms:#{@current_room.id}:users" %>
 
   <div class="h-[calc(100dvh-var(--spacing-navbar))] min-h-0 relative flex flex-col items-center justify-center p-6 max-sm:p-4 bg-page overflow-hidden">
@@ -48,7 +48,7 @@
     </div>
   </div>
 <% else %>
-  <%= turbo_stream_from "rooms:#{@current_room.id}:nav-updates" %>
+  <%= render "shared/phase_navigation" %>
   <%= turbo_stream_from "rooms:#{@current_room.id}:users" %>
   <%= render "shared/leave_game_button" %>
   <div class="min-h-screen flex items-center justify-center p-6 max-sm:p-4 max-[480px]:items-start max-[480px]:pt-16 bg-page">

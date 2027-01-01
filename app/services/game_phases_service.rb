@@ -15,6 +15,7 @@ class GamePhasesService
   def move_to_voting(expected_game_id:, expected_game_prompt_id:, require_quorum: false)
     moved = false
     old_timer_job_id = nil
+    committed_version = nil
     @room.with_lock do
       game = @room.current_game
       next unless @room.status == RoomStatus::Answering &&
@@ -34,6 +35,7 @@ class GamePhasesService
       job = VotingTimesUpJob.set(wait_until: next_game_phase_time).perform_later(@room, expected_game_prompt_id, expected_game_id)
       game.update!(next_game_phase_time: next_game_phase_time, voting_timer_job_id: job.job_id)
       @room.update!(status: RoomStatus::Voting)
+      committed_version = @room.phase_version
       moved = true
     end
     return false unless moved
@@ -44,11 +46,8 @@ class GamePhasesService
     status_data = RoomStatusService.new(@room).call
     update_room_status_view("rooms/status/voting", status_data)
 
-    Turbo::StreamsChannel.broadcast_action_to(
-      "rooms:#{@room.id}:nav-updates",
-      action: :navigate,
-      target: "/game_prompts/#{@room.current_game.current_game_prompt.id}/voting",
-    )
+    # Name the phase this call committed, not whatever the room holds now.
+    @room.broadcast_phase_navigation("/game_prompts/#{expected_game_prompt_id}/voting", version: committed_version)
     true
   end
 
@@ -57,6 +56,7 @@ class GamePhasesService
   def move_to_results(expected_game_id:, expected_game_prompt_id:)
     moved = false
     old_timer_job_id = nil
+    committed_version = nil
     @room.with_lock do
       game = @room.current_game
       next unless @room.status == RoomStatus::Voting &&
@@ -66,6 +66,7 @@ class GamePhasesService
       old_timer_job_id = game.voting_timer_job_id
       SelectWinnerService.new(game.current_game_prompt, @room).call
       @room.update!(status: RoomStatus::Results)
+      committed_version = @room.phase_version
       moved = true
     end
     return false unless moved
@@ -76,11 +77,7 @@ class GamePhasesService
     status_data = RoomStatusService.new(@room).call
     update_room_status_view("rooms/status/results", status_data)
 
-    Turbo::StreamsChannel.broadcast_action_to(
-      "rooms:#{@room.id}:nav-updates",
-      action: :navigate,
-      target: "/game_prompts/#{@room.current_game.current_game_prompt.id}/results",
-    )
+    @room.broadcast_phase_navigation("/game_prompts/#{expected_game_prompt_id}/results", version: committed_version)
     true
   end
 
