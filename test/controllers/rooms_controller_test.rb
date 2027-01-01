@@ -598,6 +598,11 @@ class RoomsControllerTest < ActionDispatch::IntegrationTest
   # Per-game scoring rules and when settings take effect
   #################################################
 
+  test "settings explain that disabling smoothing can stop pending jobs" do
+    get room_status_path(@room)
+    assert_select "[data-testid='smoothing-takes-effect']", text: /pending smoothing jobs/i
+  end
+
   test "start saves the chosen voting style on the new game" do
     post start_room_path(@room), params: { story: @story.id, room: { voting_style: "ranked_top_3" } }
 
@@ -635,7 +640,7 @@ class RoomsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_includes response.body, "Timer changes start with the next answering or voting phase"
     assert_includes response.body, "A timer that is already running keeps its deadline"
-    assert_includes response.body, "Changes apply to winners picked after you save"
+    assert_includes response.body, "Turning it off can stop pending smoothing jobs"
   end
 end
 

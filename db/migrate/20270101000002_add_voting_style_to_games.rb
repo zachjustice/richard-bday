@@ -4,13 +4,24 @@ class AddVotingStyleToGames < ActiveRecord::Migration[8.1]
   def up
     add_column :games, :voting_style, :string
 
-    # Best available record for existing games is the room's current style.
+    # Player vote ranks preserve the style used by games that have votes.
+    # For games without player votes, the room's current style is the only clue.
     execute <<~SQL
       UPDATE games
-      SET voting_style = COALESCE(
-        (SELECT rooms.voting_style FROM rooms WHERE rooms.id = games.room_id),
-        'vote_once'
-      )
+      SET voting_style = CASE
+        WHEN EXISTS (
+          SELECT 1 FROM votes
+          WHERE votes.game_id = games.id AND votes.vote_type = 'player' AND votes.rank IS NOT NULL
+        ) THEN 'ranked_top_3'
+        WHEN EXISTS (
+          SELECT 1 FROM votes
+          WHERE votes.game_id = games.id AND votes.vote_type = 'player'
+        ) THEN 'vote_once'
+        ELSE COALESCE(
+          (SELECT rooms.voting_style FROM rooms WHERE rooms.id = games.room_id),
+          'vote_once'
+        )
+      END
     SQL
 
     change_column_null :games, :voting_style, false
