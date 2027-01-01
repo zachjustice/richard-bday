@@ -210,6 +210,31 @@ class CreditsServiceTest < ActiveSupport::TestCase
     assert_equal 2, result[:audience_favorite][:count]
   end
 
+  test "round ties agree with credits when the higher user id answered first" do
+    @gp2.destroy!
+    audience_user = User.create!(name: "AUD#{SecureRandom.hex(4)}", room: @room, role: User::AUDIENCE)
+    lower_id_user, higher_id_user = [ @user_a, @user_b ].sort_by(&:id)
+    earlier = Answer.create!(game_prompt: @gp1, game: @game, user: higher_id_user, text: "hello")
+    later = Answer.create!(game_prompt: @gp1, game: @game, user: lower_id_user, text: "world")
+    Vote.create!(user: lower_id_user, answer: earlier, game: @game, game_prompt: @gp1, vote_type: "player")
+    Vote.create!(user: higher_id_user, answer: later, game: @game, game_prompt: @gp1, vote_type: "player")
+    Vote.create!(user: audience_user, answer: later, game: @game, game_prompt: @gp1, vote_type: "audience")
+    Vote.create!(user: audience_user, answer: earlier, game: @game, game_prompt: @gp1, vote_type: "audience")
+
+    @room.update!(status: RoomStatus::Results)
+    SelectWinnerService.new(@gp1, @room).call
+    results = RoomStatusService.new(@room).call
+    credits = CreditsService.new(@game).call
+
+    assert_operator earlier.id, :<, later.id
+    assert_operator higher_id_user.id, :>, lower_id_user.id
+    assert_equal earlier, results[:winner]
+    assert_equal earlier, results[:audience_favorite]
+    assert_equal higher_id_user, credits[:podium].first[:user]
+    assert_equal higher_id_user, credits[:audience_favorite][:user]
+    assert_equal 1, credits[:audience_favorite][:count]
+  end
+
   test "audience_favorite returns nil when no audience votes" do
     Answer.create!(game_prompt: @gp1, game: @game, user: @user_a, text: "x")
 

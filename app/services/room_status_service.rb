@@ -69,26 +69,35 @@ class RoomStatusService
   end
 
   def results_specific_data(answers, votes)
+    answers = answers.to_a
     # Separate audience votes from player votes
-    player_votes = votes.by_players
-    audience_votes = votes.by_audience
+    player_votes = votes.by_players.to_a
+    audience_votes = votes.by_audience.to_a
 
-    # Unified points-based calculation for player votes only
-    points_by_answer = Hash.new(0)
+    points_by_answer = RoundRanking.points_by_answer(player_votes)
     votes_by_answer = Hash.new { |h, k| h[k] = [] }
-
-    player_votes.each do |vote|
-      points_by_answer[vote.answer_id] += vote.points
-      votes_by_answer[vote.answer_id] << vote
-    end
-
-    max_points = points_by_answer.values.max || 0
-    winners = answers.select { |a| points_by_answer[a.id] == max_points }
+    player_votes.each { |vote| votes_by_answer[vote.answer_id] << vote }
 
     # Winner should already be selected by SelectWinnerService
-    winner = Answer.find_by(game_prompt: @room.current_game.current_game_prompt, won: true)
+    game_prompt = @room.current_game.current_game_prompt
+    winner = answers.detect(&:won?)
+    if winner.nil?
+      Rails.logger.error(
+        "[RoomStatusService] Missing winner for GamePrompt #{game_prompt.id} in Room #{@room.id} during Results"
+      )
+    end
 
-    answers_sorted_by_points = answers.sort_by { |a| -points_by_answer[a.id] }
+    # The tie group is measured against the persisted winner so the header
+    # ("Winner!" / "N-Way Tie") always includes the answer marked Champion.
+    winners = if winner
+      winning_points = points_by_answer[winner.id]
+      tied = RoundRanking.rank_answers(answers.select { |a| points_by_answer[a.id] == winning_points }, points_by_answer)
+      [ winner ] + (tied - [ winner ])
+    else
+      []
+    end
+
+    answers_sorted_by_points = RoundRanking.rank_answers(answers, points_by_answer)
     # Pin the winning answer to first position
     if winner && answers_sorted_by_points.delete(winner)
       answers_sorted_by_points.unshift(winner)
@@ -99,18 +108,17 @@ class RoomStatusService
       points_by_answer: points_by_answer,
       winners: winners,
       winner: winner,
+      missing_winner: winner.nil?,
       answers_sorted_by_votes: answers_sorted_by_points,
       ranked_voting: @room.ranked_voting?
     }
 
     # Audience favorite calculation (only when audience voted)
     if audience_votes.any?
-      audience_kudos_counts = Hash.new(0)
-      audience_votes.each { |v| audience_kudos_counts[v.answer_id] += 1 }
-      max_audience_kudos = audience_kudos_counts.values.max
-      audience_favorite = answers.detect { |a| audience_kudos_counts[a.id] == max_audience_kudos }
+      audience_kudos_counts = RoundRanking.audience_kudos_counts(audience_votes)
+      favorite_id = RoundRanking.audience_favorite_answer_id(audience_kudos_counts)
       result[:audience_kudos_counts] = audience_kudos_counts
-      result[:audience_favorite] = audience_favorite
+      result[:audience_favorite] = answers.detect { |a| a.id == favorite_id }
     end
 
     result

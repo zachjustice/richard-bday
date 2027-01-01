@@ -50,13 +50,52 @@ class FinalStoryServiceTest < ActiveSupport::TestCase
     assert_equal "adorable puppy", mapping["{#{@blank1.id}}"].first
   end
 
-  test "returns empty mapping when no winning answers" do
-    @story.update!(text: "The {#{@blank1.id}} was great.")
-    Answer.create!(game_prompt: @gp1, game: @game, user: @player, text: "dog", won: false)
+  test "selects a missing winner so the final story is complete" do
+    @story.update!(text: "The {#{@blank1.id}} was {#{@blank2.id}}.")
+    dog = Answer.create!(game_prompt: @gp1, game: @game, user: @player, text: "dog", won: false)
+    Answer.create!(game_prompt: @gp2, game: @game, user: @player, text: "fluffy", won: true)
 
     result = FinalStoryService.new(@game).call
 
-    assert_equal({}, result[:blank_id_to_answer_text])
+    assert dog.reload.won?
+    assert_equal [ "dog", @gp1.id ], result[:blank_id_to_answer_text]["{#{@blank1.id}}"]
+    assert_equal [], result[:missing_blank_ids]
+  end
+
+  test "no answers for a round: fills the blank with the default answer" do
+    User.create!(name: "Creator-#{@room.code}", room: @room, role: User::CREATOR)
+    @story.update!(text: "The {#{@blank1.id}} was {#{@blank2.id}}.")
+    Answer.create!(game_prompt: @gp2, game: @game, user: @player, text: "fluffy", won: true)
+
+    result = FinalStoryService.new(@game).call
+
+    assert_equal Answer::DEFAULT_ANSWER, result[:blank_id_to_answer_text]["{#{@blank1.id}}"].first
+    assert_equal 1, Answer.where(game_prompt: @gp1, won: true).count
+  end
+
+  test "flags blanks that still have no winner and fills them" do
+    # No creator to own a default answer, and a blank with no round at all.
+    orphan = Blank.create!(story: @story, tags: "verb")
+    @story.update!(text: "The {#{@blank1.id}} can {#{orphan.id}}.")
+
+    result = nil
+    logged = capture_log { result = FinalStoryService.new(@game).call }
+
+    assert_equal [ @blank1.id, orphan.id ], result[:missing_blank_ids]
+    assert_equal [ Answer::DEFAULT_ANSWER, nil ], result[:blank_id_to_answer_text]["{#{orphan.id}}"]
+    assert_equal [ Answer::DEFAULT_ANSWER, nil ], result[:blank_id_to_answer_text]["{#{@blank1.id}}"]
+    assert_match(/Missing winners for blanks/, logged)
+    assert_no_match(/LEFTOVER_REGEX/, logged)
+  end
+
+  test "does not select winners before the endgame" do
+    @room.update!(status: RoomStatus::Answering)
+    @story.update!(text: "The {#{@blank1.id}} was great.")
+    dog = Answer.create!(game_prompt: @gp1, game: @game, user: @player, text: "dog", won: false)
+
+    FinalStoryService.new(@game).call
+
+    assert_not dog.reload.won?
   end
 
   test "returns original story text" do
@@ -65,5 +104,17 @@ class FinalStoryServiceTest < ActiveSupport::TestCase
     result = FinalStoryService.new(@game).call
 
     assert_equal "The {#{@blank1.id}} was great.", result[:story_text]
+  end
+
+  private
+
+  def capture_log
+    io = StringIO.new
+    original = Rails.logger
+    Rails.logger = ActiveSupport::Logger.new(io)
+    yield
+    io.string
+  ensure
+    Rails.logger = original
   end
 end

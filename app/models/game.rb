@@ -24,8 +24,9 @@ class Game < ApplicationRecord
         .where(game_prompt_id: last_winner.game_prompt_id)
         .group(:answer_id).count
 
-      if star_counts.any?
-        top_answer_id = star_counts.max_by { |_, c| c }.first
+      # Same tie-break as the results screen (RoomStatusService).
+      top_answer_id = RoundRanking.audience_favorite_answer_id(star_counts)
+      if top_answer_id
         result[:audience_favorite_user_id] = Answer.find_by(id: top_answer_id)&.user_id
       end
     end

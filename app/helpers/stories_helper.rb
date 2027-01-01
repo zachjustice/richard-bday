@@ -57,6 +57,9 @@ module StoriesHelper
 
   def render_story_with_tooltips(text, blank_id_map)
     fill_story_blanks(text, blank_id_map) do |answer_text, game_prompt_id|
+      # Blanks filled with the default answer have no round to explain.
+      next tag.span(answer_text, class: "game-prompt-answer") if game_prompt_id.nil?
+
       tag.span(
         answer_text,
         class: "game-prompt-answer",
