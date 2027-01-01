@@ -779,6 +779,58 @@ class RoomsControllerCrossRoomAndNavigationTest < ActionDispatch::IntegrationTes
     assert_equal "/game_prompts/#{@prompt_a.id}/waiting", response.parsed_body["redirect_to"]
   end
 
+  test "check_navigation reports the committed phase version" do
+    resume_session_as(@room_a.code, @player_a.name)
+
+    get check_room_navigation_path(@room_a, current_path: "/game_prompts/#{@prompt_a.id}")
+    version = response.parsed_body.fetch("phase_version")
+    assert_equal @room_a.reload.phase_version, version
+
+    @room_a.update!(status: RoomStatus::Voting)
+    get check_room_navigation_path(@room_a, current_path: "/game_prompts/#{@prompt_a.id}")
+    assert_equal game_prompt_voting_path(@prompt_a), response.parsed_body["redirect_to"]
+    assert_operator response.parsed_body.fetch("phase_version"), :>, version
+  end
+
+  test "check_navigation keeps players on either lobby screen until a game starts" do
+    @game_a.update!(current_game_prompt: nil)
+    @room_a.update!(status: RoomStatus::WaitingRoom, current_game: nil)
+    resume_session_as(@room_a.code, @player_a.name)
+
+    [ RoomStatus::WaitingRoom, RoomStatus::StorySelection ].each do |status|
+      @room_a.update!(status: status)
+      [ show_room_path, waiting_for_new_game_path(@room_a) ].each do |path|
+        get check_room_navigation_path(@room_a, current_path: path)
+        assert_nil response.parsed_body["redirect_to"], "#{status} should keep #{path}"
+      end
+    end
+  end
+
+  test "phase broadcasts from controller transitions carry the committed version" do
+    @room_a.update!(status: RoomStatus::Results)
+    resume_session_as(@room_a.code, @creator_a.name)
+    sent = []
+    capture = ->(_stream, **opts) { sent << opts if opts[:action] == :navigate }
+
+    Turbo::StreamsChannel.stub(:broadcast_action_to, capture) do
+      post next_room_path(@room_a), params: { game_prompt_id: @prompt_a.id }
+    end
+
+    @room_a.reload
+    assert_equal [ "/game_prompts/#{@room_a.current_game.current_game_prompt_id}" ], sent.map { |opts| opts[:target] }
+    assert_equal({ "phase-version" => @room_a.phase_version, "room-id" => @room_a.id }, sent.first[:attributes])
+  end
+
+  test "phase pages render the room phase version for the navigation check" do
+    resume_session_as(@room_a.code, @player_a.name)
+
+    get game_prompt_path(@prompt_a)
+
+    assert_select "turbo-cable-stream-source[data-nav-updates]", 1
+    assert_select "[data-controller='navigation-check'][data-navigation-check-phase-version-value=?]", @room_a.reload.phase_version.to_s
+    assert_select "[data-navigation-check-submitted-phase-value]", 0
+  end
+
   test "check_navigation snaps voted player from voting page to results page" do
     @room_a.update!(status: RoomStatus::Voting)
     @player_a.update!(status: UserStatus::Voted)

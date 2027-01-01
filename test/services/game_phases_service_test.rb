@@ -68,6 +68,59 @@ class GamePhasesServiceTest < ActiveSupport::TestCase
     end
   end
 
+  def capture_navigation(&block)
+    sent = []
+    capture = ->(_stream, **opts) { sent << opts if opts[:action] == :navigate }
+    Turbo::StreamsChannel.stub(:broadcast_action_to, capture, &block)
+    sent
+  end
+
+  test "move_to_voting and move_to_results publish the phase they committed" do
+    service = GamePhasesService.new(@room)
+    start = @room.reload.phase_version
+
+    sent = capture_navigation do
+      service.move_to_voting(expected_game_id: @game.id, expected_game_prompt_id: @game_prompt.id)
+      service.move_to_results(expected_game_id: @game.id, expected_game_prompt_id: @game_prompt.id)
+    end
+
+    assert_equal [ "/game_prompts/#{@game_prompt.id}/voting", "/game_prompts/#{@game_prompt.id}/results" ],
+      sent.map { |opts| opts[:target] }
+    assert_equal [ start + 1, start + 2 ], sent.map { |opts| opts.dig(:attributes, "phase-version") }
+    assert_equal start + 2, @room.reload.phase_version
+  end
+
+  test "a transition that the room has moved past still publishes its own version" do
+    # The next round starts between this transition's commit and its broadcast.
+    other_prompt = Prompt.create!(description: "GP next #{SecureRandom.hex(4)}", tags: "noun", creator: @editor)
+    next_prompt = GamePrompt.create!(game: @game, prompt: other_prompt, blank: @blank, order: 1)
+    room = @room
+    service = GamePhasesService.new(room)
+    service.define_singleton_method(:update_room_status_view) do |*|
+      Room.find(room.id).update!(status: RoomStatus::Answering)
+      @room.current_game.update!(current_game_prompt: next_prompt)
+      @room.reload
+    end
+
+    sent = capture_navigation do
+      service.move_to_voting(expected_game_id: @game.id, expected_game_prompt_id: @game_prompt.id)
+    end
+
+    assert_equal 1, sent.size
+    assert_equal "/game_prompts/#{@game_prompt.id}/voting", sent.first[:target]
+    assert_operator sent.first.dig(:attributes, "phase-version"), :<, room.reload.phase_version
+  end
+
+  test "a rejected transition publishes nothing" do
+    @room.update!(status: RoomStatus::Results)
+
+    sent = capture_navigation do
+      GamePhasesService.new(@room).move_to_voting(expected_game_id: @game.id, expected_game_prompt_id: @game_prompt.id)
+    end
+
+    assert_empty sent
+  end
+
   test "move_to_voting attempts to cancel answering timer job" do
     @game.update!(answering_timer_job_id: "test-answering-job-id")
 

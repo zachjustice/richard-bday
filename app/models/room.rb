@@ -30,6 +30,13 @@ class Room < ApplicationRecord
   # which is the case- so use belongs_to instead of has_one
   belongs_to :current_game, class_name: "Game", optional: true
 
+  # Every phase or game change gets a higher phase_version. Navigation
+  # broadcasts and check_navigation replies carry it so clients can discard
+  # destinations older than the page they are already on.
+  before_save :advance_phase_version, if: -> { will_save_change_to_status? || will_save_change_to_current_game_id? }
+
+  NAV_UPDATES_STREAM = "nav-updates".freeze
+
   def self.generate_unique_code(length: 4, max_retries: 10)
     max_retries.times do
       code = Array.new(length) { ("a".."z").to_a.sample }.join
@@ -75,6 +82,22 @@ class Room < ApplicationRecord
     voting_config.dig("points", rank.to_s) || 0
   end
 
+  # Send every player subscribed to nav-updates to `target`. Call it once the
+  # transition that produced `target` has been saved: the message goes out
+  # only after the surrounding transaction commits, and is dropped if it rolls
+  # back, so clients are never sent to a phase that does not exist yet.
+  def broadcast_phase_navigation(target, version: phase_version)
+    room_id = id
+    ActiveRecord.after_all_transactions_commit do
+      Turbo::StreamsChannel.broadcast_action_to(
+        "rooms:#{room_id}:#{NAV_UPDATES_STREAM}",
+        action: :navigate,
+        target: target,
+        attributes: { "phase-version" => version, "room-id" => room_id }
+      )
+    end
+  end
+
   def active_audience_count
     User.audience.where(room_id: id, is_active: true).count
   end
@@ -97,5 +120,11 @@ class Room < ApplicationRecord
       partial: "shared/navbar_audience_badge",
       locals: { audience_count: count }
     )
+  end
+
+  private
+
+  def advance_phase_version
+    self.phase_version = phase_version.to_i + 1
   end
 end

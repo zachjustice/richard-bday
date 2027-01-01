@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2027_01_01_000001) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_01_000002) do
   create_table "answers", force: :cascade do |t|
     t.integer "user_id", null: false
     t.string "text", null: false
@@ -159,6 +159,7 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_000001) do
     t.string "discord_instance_id"
     t.string "discord_channel_id"
     t.boolean "is_discord_activity", default: false
+    t.integer "phase_version", default: 0, null: false
     t.index ["code"], name: "index_rooms_on_code", unique: true
     t.index ["current_game_id"], name: "index_rooms_on_current_game_id"
     t.index ["discord_instance_id"], name: "index_rooms_on_discord_instance_id", unique: true, where: "discord_instance_id IS NOT NULL"

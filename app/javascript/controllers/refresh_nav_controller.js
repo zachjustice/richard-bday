@@ -1,4 +1,5 @@
 import { Controller } from "@hotwired/stimulus"
+import { visitPhase, parseVersion } from "lib/navigate_dedupe"
 
 export default class extends Controller {
   static values = { roomId: Number }
@@ -22,8 +23,10 @@ export default class extends Controller {
       const response = await fetch(url)
       const data = await response.json()
 
-      if (data.redirect_to) {
-        Turbo.visit(data.redirect_to)
+      // Ignore the reply if the page moved on while it was in flight, or if
+      // it names a phase older than one this client has already reached.
+      if (data.redirect_to && window.location.pathname === currentPath &&
+          visitPhase(data.redirect_to, { source: "check", roomId: this.roomIdValue, version: parseVersion(data.phase_version) })) {
         return
       }
       success = true

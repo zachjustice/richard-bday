@@ -1,4 +1,5 @@
 require "test_helper"
+require "minitest/mock"
 
 class RoomTest < ActiveSupport::TestCase
   test "Create Room" do
@@ -150,5 +151,79 @@ class RoomTest < ActiveSupport::TestCase
     User.create!(name: "InactiveAud", room: room, role: User::AUDIENCE, is_active: false)
 
     assert_equal 1, room.active_audience_count
+  end
+
+  # --- Phase navigation ---
+
+  def capture_nav_broadcasts(&block)
+    sent = []
+    capture = lambda do |stream, **opts|
+      sent << opts.merge(stream: stream) if opts[:action] == :navigate
+    end
+    Turbo::StreamsChannel.stub(:broadcast_action_to, capture, &block)
+    sent
+  end
+
+  test "phase_version grows on phase and game changes only" do
+    room = Room.create!(code: "pv#{SecureRandom.hex(2)}")
+    start = room.phase_version
+
+    room.update!(time_to_answer_seconds: 60)
+    assert_equal start, room.reload.phase_version
+
+    room.update!(status: RoomStatus::StorySelection)
+    assert_equal start + 1, room.reload.phase_version
+
+    room.update!(status: RoomStatus::StorySelection)
+    assert_equal start + 1, room.reload.phase_version
+
+    game = Game.create!(story: stories(:one), room: room)
+    room.update!(current_game: game)
+    assert_equal start + 2, room.reload.phase_version
+  end
+
+  test "navigation broadcasts carry the room and phase version" do
+    room = rooms(:one)
+    room.update!(status: RoomStatus::StorySelection)
+
+    sent = capture_nav_broadcasts { room.broadcast_phase_navigation("/rooms") }
+
+    assert_equal 1, sent.size
+    assert_equal "rooms:#{room.id}:nav-updates", sent.first[:stream]
+    assert_equal "/rooms", sent.first[:target]
+    assert_equal({ "phase-version" => room.phase_version, "room-id" => room.id }, sent.first[:attributes])
+  end
+
+  test "navigation inside a transaction is published only after commit" do
+    room = rooms(:one)
+    sent = []
+    capture = ->(_stream, **opts) { sent << opts[:target] if opts[:action] == :navigate }
+    sent_before_commit = nil
+
+    Turbo::StreamsChannel.stub(:broadcast_action_to, capture) do
+      Room.transaction do
+        room.update!(status: RoomStatus::StorySelection)
+        room.broadcast_phase_navigation("/rooms")
+        sent_before_commit = sent.dup
+      end
+    end
+
+    assert_empty sent_before_commit
+    assert_equal [ "/rooms" ], sent
+  end
+
+  test "navigation for a rolled back transition is never published" do
+    room = rooms(:one)
+
+    sent = capture_nav_broadcasts do
+      Room.transaction do
+        room.update!(status: RoomStatus::StorySelection)
+        room.broadcast_phase_navigation("/rooms")
+        raise ActiveRecord::Rollback
+      end
+    end
+
+    assert_empty sent
+    assert_equal RoomStatus::WaitingRoom, room.reload.status
   end
 end

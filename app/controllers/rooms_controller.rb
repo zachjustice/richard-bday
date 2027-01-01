@@ -160,11 +160,7 @@ class RoomsController < ApplicationController
       status_data = RoomStatusService.new(room).call
       GamePhasesService.new(room).update_room_status_view("rooms/status/final_results", status_data)
 
-      Turbo::StreamsChannel.broadcast_action_to(
-        "rooms:#{room.id}:nav-updates",
-        action: :navigate,
-        target: "/rooms/#{room.id}/story",
-      )
+      room.broadcast_phase_navigation("/rooms/#{room.id}/story", version: @committed_phase_version)
       if @current_user&.role == User::CREATOR
         redirect_to room_status_path(room)
       else
@@ -262,11 +258,7 @@ class RoomsController < ApplicationController
     end
     return reject_transition(current_room) unless moved
 
-    Turbo::StreamsChannel.broadcast_action_to(
-      "rooms:#{current_room.id}:nav-updates",
-      action: :navigate,
-      target: "/rooms/#{current_room.id}/waiting_for_new_game",
-    )
+    current_room.broadcast_phase_navigation("/rooms/#{current_room.id}/waiting_for_new_game", version: @committed_phase_version)
     status_data = RoomStatusService.new(current_room).call
     GamePhasesService.new(current_room).update_room_status_view("rooms/status/waiting_room", status_data, true)
     if can_control_room?(current_room)
@@ -346,11 +338,7 @@ class RoomsController < ApplicationController
     phases_service.update_room_status_view("rooms/status/credits", status_data, true)
     phases_service.broadcast_avatar_accolades
 
-    Turbo::StreamsChannel.broadcast_action_to(
-      "rooms:#{room.id}:nav-updates",
-      action: :navigate,
-      target: "/rooms/#{room.id}/game_credits",
-    )
+    room.broadcast_phase_navigation("/rooms/#{room.id}/game_credits", version: @committed_phase_version)
 
     # The navigator can miss the broadcast while the story page connects.
     # Reply directly as well. The host stays on its live status panel.
@@ -378,11 +366,7 @@ class RoomsController < ApplicationController
     phases_service.update_room_status_view("rooms/status/final_results", status_data, true)
     phases_service.broadcast_avatar_accolades
 
-    Turbo::StreamsChannel.broadcast_action_to(
-      "rooms:#{room.id}:nav-updates",
-      action: :navigate,
-      target: "/rooms/#{room.id}/story",
-    )
+    room.broadcast_phase_navigation("/rooms/#{room.id}/story", version: @committed_phase_version)
 
     respond_to do |format|
       format.turbo_stream { render turbo_stream: [] }
@@ -409,11 +393,7 @@ class RoomsController < ApplicationController
       status_data = RoomStatusService.new(room).call
       GamePhasesService.new(room).update_room_status_view("rooms/status/story_selection", status_data, true)
 
-      Turbo::StreamsChannel.broadcast_action_to(
-        "rooms:#{room.id}:nav-updates",
-        action: :navigate,
-        target: "/rooms",
-      )
+      room.broadcast_phase_navigation("/rooms", version: @committed_phase_version)
 
       respond_to do |format|
         format.turbo_stream do
@@ -433,11 +413,7 @@ class RoomsController < ApplicationController
       end
     else
       # Navigate players to waiting screen
-      Turbo::StreamsChannel.broadcast_action_to(
-        "rooms:#{room.id}:nav-updates",
-        action: :navigate,
-        target: "/rooms/#{room.id}/waiting_for_new_game",
-      )
+      room.broadcast_phase_navigation("/rooms/#{room.id}/waiting_for_new_game", version: @committed_phase_version)
 
       status_data = RoomStatusService.new(room).call
       GamePhasesService.new(room).update_room_status_view("rooms/status/waiting_room", status_data, true)
@@ -457,22 +433,42 @@ class RoomsController < ApplicationController
 
   def check_navigation
     room = Room.find(params[:id])
-    canonical = path_for_current_phase(room, @current_user)
+    canonical = current = version = nil
+
+    # Read the room, its prompt and the player's status from one snapshot so
+    # the reply names a single committed phase. The client drops replies whose
+    # phase_version is older than one it has already been sent to.
+    Room.transaction do
+      room.reload
+      @current_user.reload
+      version = room.phase_version
+      canonical = path_for_current_phase(room, @current_user)
+      current = current_phase_path?(room, canonical)
+    end
+    render json: { redirect_to: current ? nil : canonical, phase_version: version }
+  end
+
+  private
+
+  def current_phase_path?(room, canonical)
+    current_path = params[:current_path]
 
     # On a submitted screen the player's status can lag behind the saved
     # answer/vote. Reconcile the room phase instead, including the transition
     # from Counting Votes to Round Complete which keeps the same URL.
-    current = if params[:submitted_phase].present?
+    if params[:submitted_phase].present?
       prompt = room.current_game&.current_game_prompt
-      prompt && room.status == params[:submitted_phase] &&
-        [ game_prompt_waiting_path(prompt), game_prompt_results_path(prompt) ].include?(params[:current_path])
-    else
-      params[:current_path] == canonical
+      return prompt.present? && room.status == params[:submitted_phase] &&
+        [ game_prompt_waiting_path(prompt), game_prompt_results_path(prompt) ].include?(current_path)
     end
-    render json: { redirect_to: current ? nil : canonical }
-  end
 
-  private
+    # Both lobby screens stay put until a game starts.
+    if room.status.in?(LOBBY_PHASES) && current_path.in?([ show_room_path, waiting_for_new_game_path(room) ])
+      return true
+    end
+
+    current_path == canonical
+  end
 
   def require_endgame_phase
     room = Room.find(params[:id])
@@ -523,17 +519,14 @@ class RoomsController < ApplicationController
   def broadcast_game_prompt_started(room, game_prompt_id)
     GamePhasesService.new(room).broadcast_avatar_accolades
 
-    Turbo::StreamsChannel.broadcast_action_to(
-      "rooms:#{room.id}:nav-updates",
-      action: :navigate,
-      target: "/game_prompts/#{game_prompt_id}",
-    )
+    room.broadcast_phase_navigation("/game_prompts/#{game_prompt_id}", version: @committed_phase_version)
   end
 
   # Applies the block's writes under the room row lock, but only when the
   # freshly reloaded room is in one of the `from` phases (and, with
   # require_game, still has a current game). Any exception rolls back every
-  # write so the previous phase stays intact. Returns true once applied.
+  # write so the previous phase stays intact. Returns true once applied and
+  # records the phase version it wrote for the navigation broadcast.
   def transition_room(room, from:, require_game: false)
     applied = false
     room.with_lock do
@@ -541,6 +534,7 @@ class RoomsController < ApplicationController
       next if require_game && room.current_game.nil?
 
       yield
+      @committed_phase_version = room.phase_version
       applied = true
     end
     applied
