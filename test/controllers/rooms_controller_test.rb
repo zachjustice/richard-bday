@@ -4,6 +4,7 @@ require "minitest/mock"
 class RoomsControllerTest < ActionDispatch::IntegrationTest
   setup do
     @room = rooms(:one)
+    @room.update!(status: RoomStatus::StorySelection)
     @story = stories(:one)
 
     # Set up the user in the room and authenticate
@@ -399,6 +400,7 @@ class RoomsControllerTest < ActionDispatch::IntegrationTest
     @room.reload
     post end_room_game_path(@room)
     @room.reload
+    post initialize_room_path(@room)
 
     assert_difference("Game.count", 1) do
       post start_room_path(@room), params: { story: @story.id }
@@ -600,6 +602,7 @@ class RoomsControllerCrossRoomAndNavigationTest < ActionDispatch::IntegrationTes
 
     # Start a game in Room A so we have a current_game + current_game_prompt
     resume_session_as(@room_a.code, @creator_a.name)
+    post initialize_room_path(@room_a)
     post start_room_path(@room_a), params: { story: @story.id }
     @room_a.reload
     @game_a = @room_a.current_game
@@ -807,6 +810,7 @@ class TurboNavOrRedirectToDiscordTest < ActionDispatch::IntegrationTest
 
     # Start a game via cookie session (creator), then use Discord token for tests
     resume_session_as(@room.code, @creator.name)
+    post initialize_room_path(@room)
     post start_room_path(@room), params: { story: @story.id }
     @room.reload
     @game = @room.current_game
@@ -854,6 +858,7 @@ class TurboNavOrRedirectToDiscordTest < ActionDispatch::IntegrationTest
     navigator_c = User.create!(name: "NavC#{suffix2}", room: room_c, role: User::NAVIGATOR)
 
     resume_session_as(room_c.code, creator_c.name)
+    post initialize_room_path(room_c)
     post start_room_path(room_c), params: { story: @story.id }
     room_c.reload
 
@@ -1027,6 +1032,7 @@ class RoomsControllerStoryAndCreditsTest < ActionDispatch::IntegrationTest
 
     # Start a game and create winning answers for all prompts
     resume_session_as(@room.code, @creator.name)
+    post initialize_room_path(@room)
     post start_room_path(@room), params: { story: @story.id }
     @room.reload
     @game = @room.current_game

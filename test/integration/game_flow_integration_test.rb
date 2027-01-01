@@ -32,7 +32,9 @@ class GameFlowIntegrationTest < ActionDispatch::IntegrationTest
     assert_select "body", text: /Player1/
     assert_select "body", text: /Player2/
 
-    # Step 2: Start the game
+    # Step 2: Move from the lobby into story selection, then start the game
+    post initialize_room_path(@room)
+    assert_equal RoomStatus::StorySelection, @room.reload.status
     post start_room_path(@room), params: { story: @story.id }
     assert_redirected_to room_status_path(@room)
 

@@ -52,7 +52,7 @@ class RoomsController < ApplicationController
     first_game_prompt_id = nil
 
     begin
-      moved = transition_room(room, from: LOBBY_PHASES) do
+      moved = transition_room(room, from: RoomStatus::StorySelection) do
         # Update voting style if provided
         if params[:room] && params[:room][:voting_style]
           room.update!(voting_style: params[:room][:voting_style])

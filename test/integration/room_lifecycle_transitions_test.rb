@@ -20,6 +20,18 @@ class RoomLifecycleTransitionsTest < ActionDispatch::IntegrationTest
   # Rejected transitions leave the previous phase intact
   #################################################
 
+  test "a direct start from WaitingRoom cannot skip story selection" do
+    snapshot = room_snapshot
+
+    assert_no_difference([ "Game.count", "GamePrompt.count" ]) do
+      post start_room_path(@room), params: { story: @story.id, room: { voting_style: "ranked_top_3" } }
+    end
+
+    assert_redirected_to room_status_path(@room)
+    assert_equal snapshot, room_snapshot
+    assert_equal RoomStatus::WaitingRoom, @room.status
+  end
+
   test "starting again mid-game is rejected without creating a game" do
     start_game
     snapshot = room_snapshot
@@ -230,6 +242,7 @@ class RoomLifecycleTransitionsTest < ActionDispatch::IntegrationTest
   private
 
   def start_game
+    post initialize_room_path(@room) if @room.reload.status == RoomStatus::WaitingRoom
     post start_room_path(@room), params: { story: @story.id }
     @room.reload
     assert_equal RoomStatus::Answering, @room.status

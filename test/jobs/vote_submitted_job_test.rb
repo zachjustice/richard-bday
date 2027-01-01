@@ -1,6 +1,8 @@
 require "test_helper"
+require_relative "phase_interleaving_helper"
 
 class VoteSubmittedJobTest < ActiveSupport::TestCase
+  include PhaseInterleavingHelper
   def setup
     suffix = SecureRandom.hex(4)
 
@@ -25,6 +27,19 @@ class VoteSubmittedJobTest < ActiveSupport::TestCase
 
     @answer1 = Answer.create!(game_prompt: @game_prompt, game: @game, user: @user1, text: "alpha")
     @answer2 = Answer.create!(game_prompt: @game_prompt, game: @game, user: @user2, text: "bravo")
+  end
+
+  test "a new prompt during vote processing cannot be overwritten by a stale vote" do
+    next_blank = Blank.create!(story: @story, tags: "adj")
+    next_prompt = Prompt.create!(description: "VSJ next #{SecureRandom.hex(4)}", tags: "adj", creator: @editor)
+    next_game_prompt = GamePrompt.create!(game: @game, prompt: next_prompt, blank: next_blank, order: 1)
+    vote = Vote.create!(user: @user1, answer: @answer2, game: @game, game_prompt: @game_prompt)
+
+    assert_transition_waits_for_status_write(
+      record: vote, job: VoteSubmittedJob,
+      transition_status: RoomStatus::Answering, user_status: UserStatus::Answering,
+      next_prompt: next_game_prompt
+    )
   end
 
   test "returns early when room status is not Voting" do
