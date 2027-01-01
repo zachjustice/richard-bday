@@ -86,8 +86,7 @@ module ApplicationCable
         if (cable_token = request.params[:cable_token])
           cache_key = "cable_token:#{cable_token}"
           user_id = Rails.cache.read(cache_key)
-          Rails.cache.delete(cache_key) if user_id
-          if user_id
+          if user_id && Rails.cache.delete(cache_key)
             self.current_user = User.find_by(id: user_id)
             return self.current_user
           end

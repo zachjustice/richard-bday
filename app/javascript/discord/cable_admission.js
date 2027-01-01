@@ -16,33 +16,46 @@
 // No imports so it can be unit tested under Deno.
 export function installAdmissionRenewal(connection, { fetchTicket, onTicket, onExpired }) {
   const openWithTicket = connection.open.bind(connection)
-  let pending = null
-  let expired = false
+  let state = { mode: "idle" }
 
-  const open = function() {
-    if (expired) return false
-    if (connection.isActive()) return openWithTicket()
-    if (pending) return true
+  function admitTicket(ticket) {
+    onTicket(ticket)
+    state = { mode: "idle" }
+    openWithTicket()
+  }
 
-    pending = new Promise((resolve) => resolve(fetchTicket()))
+  function retryAdmission() {
+    state = { mode: "idle" }
+    connection.monitor.start()
+  }
+
+  function expireAdmission() {
+    state = { mode: "expired" }
+    connection.monitor.stop()
+    onExpired()
+  }
+
+  function requestAdmission() {
+    const pending = new Promise((resolve) => resolve(fetchTicket()))
       .then((result) => {
         if (result?.status === "ok" && result.ticket) {
-          onTicket(result.ticket)
-          openWithTicket()
+          admitTicket(result.ticket)
         } else if (result?.status === "expired") {
-          expired = true
-          connection.monitor.stop()
-          onExpired()
+          expireAdmission()
         } else {
-          connection.monitor.start()
+          retryAdmission()
         }
-      }, () => {
-        connection.monitor.start()
-      })
-      .finally(() => {
-        pending = null
-      })
+      }, retryAdmission)
 
+    state = { mode: "fetching", pending }
+  }
+
+  const open = function() {
+    if (state.mode === "expired") return false
+    if (connection.isActive()) return openWithTicket()
+    if (state.mode === "fetching") return true
+
+    requestAdmission()
     return true
   }
 
@@ -51,7 +64,8 @@ export function installAdmissionRenewal(connection, { fetchTicket, onTicket, onE
   connection.open = open
 
   return {
-    get pending() { return pending },
-    get expired() { return expired }
+    get state() { return state.mode },
+    get pending() { return state.mode === "fetching" ? state.pending : null },
+    get expired() { return state.mode === "expired" }
   }
 }

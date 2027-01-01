@@ -54,8 +54,11 @@ function setup(responses) {
 Deno.test("each reconnect fetches a fresh ticket instead of reusing the first", async () => {
   const ctx = setup([{ status: "ok", ticket: "t1" }, { status: "ok", ticket: "t2" }])
 
+  assertEquals(ctx.renewal.state, "idle")
   ctx.connection.open()
+  assertEquals(ctx.renewal.state, "fetching")
   await ctx.renewal.pending
+  assertEquals(ctx.renewal.state, "idle")
   assertEquals(ctx.connection.sockets, ["t1"])
 
   // Socket dropped (ticket long since expired server-side); monitor reopens.
@@ -93,6 +96,8 @@ Deno.test("expired activity stops reconnecting and offers recovery once", async 
 
   assertEquals(ctx.expiredCalls, 1)
   assert(ctx.renewal.expired)
+  assertEquals(ctx.renewal.state, "expired")
+  assertEquals(ctx.renewal.pending, null)
   assertEquals(ctx.connection.monitor.running, false)
 
   // Further reconnect attempts are inert: no fetch, no socket, no new prompt.
@@ -108,6 +113,8 @@ Deno.test("transient ticket failures keep the monitor polling for a retry", asyn
   ctx.connection.open()
   await ctx.renewal.pending
   assertEquals(ctx.connection.sockets, [])
+  assertEquals(ctx.renewal.state, "idle")
+  assertEquals(ctx.renewal.pending, null)
   assert(ctx.connection.monitor.running)
 
   ctx.connection.reopen()

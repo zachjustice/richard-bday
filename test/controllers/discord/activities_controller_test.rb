@@ -303,6 +303,51 @@ class Discord::ActivitiesControllerTest < ActionDispatch::IntegrationTest
     assert_equal [ first.id ], players_scope.where(room: room, role: User::NAVIGATOR).pluck(:id)
   end
 
+  test "different Discord users recover from a stale avatar and colliding display name" do
+    room = Room.create!(code: Room.generate_unique_code, discord_instance_id: "avatar-race",
+                        discord_channel_id: "ch-avatar", is_discord_activity: true)
+    User.create!(name: "Creator-#{room.code}", room: room, role: User::CREATOR)
+    first_avatar = User.available_avatars(room.id).first
+    original_available = User.method(:available_avatars)
+    availability_calls = 0
+
+    User.stub(:available_avatars, lambda { |room_id|
+      availability_calls += 1
+      availability_calls <= 2 ? [ first_avatar ] : original_available.call(room_id)
+    }) do
+      [ "avatar_first", "avatar_second" ].each do |discord_id|
+        stub_discord(discord_id, discord_id, "Same Name") do
+          post discord_activity_auth_callback_path,
+               params: { code: "c", instance_id: "avatar-race", channel_id: "ch-avatar" }, as: :json
+        end
+        assert_response :success
+      end
+    end
+
+    players = User.where(room: room, discord_id: [ "avatar_first", "avatar_second" ]).order(:id)
+    assert_equal 2, players.count
+    assert_equal 2, players.pluck(:avatar).uniq.size
+    assert_equal 2, players.pluck(:name).uniq.size
+    assert_equal [ User::NAVIGATOR, User::PLAYER ], players.pluck(:role)
+  end
+
+  test "different instances retry a room code collision" do
+    codes = [ "same", "same", "fresh" ]
+    Room.stub(:generate_unique_code, ->(*) { codes.shift }) do
+      [ "code-instance-one", "code-instance-two" ].each do |instance_id|
+        stub_discord(instance_id, instance_id, instance_id) do
+          post discord_activity_auth_callback_path,
+               params: { code: "c", instance_id: instance_id, channel_id: "ch-code" }, as: :json
+        end
+        assert_response :success
+      end
+    end
+
+    rooms = Room.where(discord_instance_id: [ "code-instance-one", "code-instance-two" ]).order(:id)
+    assert_equal [ "same", "fresh" ], rooms.pluck(:code)
+    assert_equal [ 1, 1 ], rooms.map { |room| User.creator.where(room: room).count }
+  end
+
   private
 
   def stub_discord(discord_id, username, global_name, &block)
@@ -317,5 +362,58 @@ class Discord::ActivitiesControllerTest < ActionDispatch::IntegrationTest
     responses = [ token_response, user_response ]
     call_count = 0
     Net::HTTP.stub_any_instance(:request, ->(_req) { responses[call_count].tap { call_count += 1 } }, &block)
+  end
+end
+
+class Discord::ConcurrentActivitiesControllerTest < ActionDispatch::IntegrationTest
+  self.use_transactional_tests = false
+
+  test "concurrent distinct launches recover from an avatar collision" do
+    room = Room.create!(code: Room.generate_unique_code, discord_instance_id: "parallel-avatar-race",
+                        discord_channel_id: "ch-parallel", is_discord_activity: true)
+    User.create!(name: "Creator-#{room.code}", room: room, role: User::CREATOR)
+    first_avatar = User.available_avatars(room.id).first
+    original_available = User.method(:available_avatars)
+    mutex = Mutex.new
+    availability_calls = 0
+    stale_availability = lambda do |room_id|
+      call = mutex.synchronize { availability_calls += 1 }
+      call <= 2 ? [ first_avatar ] : original_available.call(room_id)
+    end
+    discord_users = {
+      "parallel-one" => { "id" => "parallel-one", "username" => "parallel-one", "global_name" => "Same Name" },
+      "parallel-two" => { "id" => "parallel-two", "username" => "parallel-two", "global_name" => "Same Name" }
+    }
+
+    User.stub(:available_avatars, stale_availability) do
+      Discord::ActivitiesController.stub_any_instance(:exchange_discord_code, ->(code) { { "access_token" => code } }) do
+        Discord::ActivitiesController.stub_any_instance(:fetch_discord_user, ->(token) { discord_users.fetch(token) }) do
+          responses = discord_users.keys.map do |discord_id|
+            Thread.new do
+              session = ActionDispatch::Integration::Session.new(Rails.application)
+              session.post discord_activity_auth_callback_path,
+                           params: { code: discord_id, instance_id: room.discord_instance_id, channel_id: room.discord_channel_id },
+                           as: :json
+              session.response
+            end
+          end.map(&:value)
+
+          assert_equal [ 200, 200 ], responses.map(&:status)
+          assert_equal 2, responses.map { |response| response.parsed_body.dig("user", "id") }.uniq.size
+        end
+      end
+    end
+
+    players = User.where(room: room, discord_id: discord_users.keys)
+    assert_equal 2, players.count
+    assert_equal 2, players.pluck(:avatar).uniq.size
+    assert_equal 2, players.pluck(:name).uniq.size
+  ensure
+    if room&.persisted?
+      user_ids = User.where(room: room).pluck(:id)
+      DiscordActivityToken.where(user_id: user_ids).delete_all
+      User.where(id: user_ids).delete_all
+      room.delete
+    end
   end
 end

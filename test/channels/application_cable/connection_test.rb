@@ -1,4 +1,5 @@
 require "test_helper"
+require "minitest/mock"
 
 class ApplicationCable::ConnectionTest < ActionCable::Connection::TestCase
   setup do
@@ -58,6 +59,48 @@ class ApplicationCable::ConnectionTest < ActionCable::Connection::TestCase
       disconnect
 
       assert_reject_connection { connect params: { cable_token: cable_token } }
+    end
+  end
+
+  test "concurrent connects consume one cable ticket only once" do
+    cable_token = SecureRandom.urlsafe_base64(32)
+    fake_user = Struct.new(:id) do
+      def creator? = true
+    end.new(@user.id)
+    with_memory_cache do
+      cache = Rails.cache
+      cache.write("cable_token:#{cable_token}", @user.id, expires_in: 30.seconds)
+      original_read = cache.method(:read)
+      reads = Queue.new
+      proceed = Queue.new
+      gated_read = lambda do |key|
+        value = original_read.call(key)
+        reads << true
+        proceed.pop
+        value
+      end
+
+      cache.define_singleton_method(:read, gated_read)
+      User.stub(:find_by, fake_user) do
+        sockets = 2.times.map do
+          Thread.new do
+            socket = ApplicationCable::Connection.allocate
+            socket.define_singleton_method(:request) { Struct.new(:params).new({ cable_token: cable_token }) }
+            socket.define_singleton_method(:cookies) { Struct.new(:signed).new({}) }
+            socket.define_singleton_method(:reject_unauthorized_connection) { raise "rejected" }
+            begin
+              socket.connect
+              :admitted
+            rescue RuntimeError => e
+              raise unless e.message == "rejected"
+              :rejected
+            end
+          end
+        end
+        2.times { reads.pop }
+        2.times { proceed << true }
+        assert_equal [ :admitted, :rejected ], sockets.map(&:value).sort
+      end
     end
   end
 
