@@ -76,6 +76,31 @@ class VotesControllerTest < ActionDispatch::IntegrationTest
     assert_equal [ @answer3.id ], player_votes.pluck(:answer_id)
   end
 
+  test "malformed persisted ballots stay open and accept a valid retry" do
+    foreign_answer = Answer.create!(user: @player2, game: @game,
+      game_prompt: game_prompts(:two), text: "Other prompt")
+
+    [ @own_answer, foreign_answer ].each do |bad_answer|
+      bad_vote = Vote.create!(user: @user, answer: bad_answer, game: @game,
+        game_prompt: @game_prompt, vote_type: "player")
+
+      VoteSubmittedJob.perform_now(bad_vote)
+      assert_equal UserStatus::Voting, @user.reload.status
+
+      get game_prompt_voting_path(@game_prompt)
+      assert_response :success
+      assert_equal UserStatus::Voting, @user.reload.status
+
+      post votes_path, params: { answer_id: @answer3.id, game_prompt_id: @game_prompt.id }
+      assert_redirected_to game_prompt_results_path(@game_prompt)
+      assert_equal [ @answer3.id ], player_votes.pluck(:answer_id)
+      assert_equal UserStatus::Voted, @user.reload.status
+
+      player_votes.delete_all
+      @user.update!(status: UserStatus::Voting)
+    end
+  end
+
   test "an empty vote is rejected while choices exist" do
     assert_no_difference("Vote.count") do
       post votes_path, params: { game_prompt_id: @game_prompt.id }
@@ -210,6 +235,33 @@ class VotesControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to game_prompt_results_path(@game_prompt)
     assert_equal [ [ 1, @answer3.id ], [ 2, @answer2.id ] ], player_votes.order(:rank).pluck(:rank, :answer_id)
     assert_equal UserStatus::Voted, @user.reload.status
+  end
+
+  test "ranked persisted votes with ineligible answers accept a complete retry" do
+    @room.update!(voting_style: "ranked_top_3")
+    foreign_answer = Answer.create!(user: @player2, game: @game,
+      game_prompt: game_prompts(:two), text: "Other prompt")
+
+    [ @own_answer, foreign_answer ].each do |bad_answer|
+      Vote.create!(user: @user, answer: @answer2, game: @game,
+        game_prompt: @game_prompt, rank: 1, vote_type: "player")
+      bad_vote = Vote.create!(user: @user, answer: bad_answer, game: @game,
+        game_prompt: @game_prompt, rank: 2, vote_type: "player")
+
+      VoteSubmittedJob.perform_now(bad_vote)
+      assert_equal UserStatus::Voting, @user.reload.status
+
+      post votes_path, params: {
+        game_prompt_id: @game_prompt.id,
+        rankings: { "1" => @answer3.id.to_s, "2" => @answer2.id.to_s }
+      }
+      assert_redirected_to game_prompt_results_path(@game_prompt)
+      assert_equal [ [ 1, @answer3.id ], [ 2, @answer2.id ] ], player_votes.order(:rank).pluck(:rank, :answer_id)
+      assert_equal UserStatus::Voted, @user.reload.status
+
+      player_votes.delete_all
+      @user.update!(status: UserStatus::Voting)
+    end
   end
 
   test "creator inactive player and player from another room cannot submit player votes" do
