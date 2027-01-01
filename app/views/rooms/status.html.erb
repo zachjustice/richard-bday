@@ -61,9 +61,8 @@
         arrow_direction: "right" %>
   <% end %>
 
-  <% credits_view = @status == RoomStatus::Credits %>
-  <div id="status-content-inner" class="flex-1 min-h-0 flex justify-center px-6 py-14 <%= credits_view ? 'overflow-y-auto items-start' : 'items-center' %>">
-    <div class="card-primary p-0 m-0 max-w-[1400px] w-full flex flex-row min-h-0 z-content <%= credits_view ? '' : 'max-h-full' %>">
+  <div id="status-content-inner" class="flex-1 min-h-0 flex justify-center px-6 py-14 items-center">
+    <div class="card-primary p-0 m-0 max-w-[1400px] w-full flex flex-row min-h-0 z-content max-h-full">
       <div id="turbo-target-sidebar" class="flex">
         <% if @room.current_game&.story.present? && [RoomStatus::Answering, RoomStatus::Voting, RoomStatus::Results, RoomStatus::FinalResults].include?(@status) %>
           <%= render partial: "rooms/status/sidebar", locals: @status_data %>
