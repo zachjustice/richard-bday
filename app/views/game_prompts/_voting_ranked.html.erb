@@ -1,7 +1,7 @@
 <%
-  max_slots = [@answers.count, @current_room.max_ranks].min
+  max_slots = [@answers.count, @game_prompt.game.max_ranks].min
   medals = GameConstants::RANKED_MEDALS
-  config = @current_room.voting_config
+  config = @game_prompt.game.voting_config
 %>
 
 <div data-controller="ranked-voting"

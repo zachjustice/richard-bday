@@ -37,7 +37,7 @@ class Vote < ApplicationRecord
   # Points are determined by the room's config, not hardcoded
   def points
     return 0 if audience?
-    game.room.points_for_rank(rank)
+    game.points_for_rank(rank)
   end
 
   after_commit(on: :create) { VoteSubmittedJob.perform_later(self) }

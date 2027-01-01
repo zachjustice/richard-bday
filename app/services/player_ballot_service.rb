@@ -52,7 +52,7 @@ class PlayerBallotService
       answers = Answer.where(game_id: game_id, game_prompt_id: @game_prompt_id).pluck(:id, :user_id)
       own_ids = answers.filter_map { |id, user_id| id if user_id == @user.id }
       eligible_ids = answers.filter_map { |id, user_id| id unless user_id == @user.id }
-      required = @room.required_ballot_size(eligible_ids.size)
+      required = @room.current_game.required_ballot_size(eligible_ids.size)
 
       choices, error = requested_choices(required)
       error ||= validate_choices(choices, required, eligible_ids, own_ids)
@@ -70,7 +70,7 @@ class PlayerBallotService
           user_id: @user.id,
           game_id: game_id,
           game_prompt_id: @game_prompt_id,
-          rank: @room.ranked_voting? ? index + 1 : nil,
+          rank: @room.current_game.ranked_voting? ? index + 1 : nil,
           vote_type: "player"
         )
       end
@@ -93,7 +93,7 @@ class PlayerBallotService
 
   # Returns [answer_ids ordered by rank, error].
   def requested_choices(required)
-    if @room.ranked_voting?
+    if @room.current_game.ranked_voting?
       ranked_choices(required)
     else
       id = parse_id(@answer_id)
@@ -126,7 +126,7 @@ class PlayerBallotService
   end
 
   def partial_message(required)
-    if @room.ranked_voting?
+    if @room.current_game.ranked_voting?
       "Rank your top #{required} #{"answer".pluralize(required)} before submitting."
     else
       "Choose an answer before submitting."

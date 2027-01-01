@@ -49,6 +49,67 @@ class VotesControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to game_prompt_results_path(@game_prompt)
   end
 
+  test "changing room voting style after a completed ballot preserves the ballot and its score" do
+    post votes_path, params: { answer_id: @answer2.id, game_prompt_id: @game_prompt.id }
+    original_vote_id = player_votes.sole.id
+    assert_equal UserStatus::Voted, @user.reload.status
+
+    creator = User.create!(name: "BallotSettingsHost", room: @room, role: User::CREATOR)
+    resume_session_as(@room.code, creator.name)
+    patch update_room_settings_path(@room), params: { room: { voting_style: "ranked_top_3" } }, as: :turbo_stream
+    assert_equal "ranked_top_3", @room.reload.voting_style
+
+    resume_session_as(@room.code, @user.name)
+    get game_prompt_voting_path(@game_prompt)
+    assert_redirected_to game_prompt_results_path(@game_prompt)
+    assert_equal UserStatus::Voted, @user.reload.status
+
+    assert_no_difference("Vote.count") do
+      post votes_path, params: {
+        game_prompt_id: @game_prompt.id,
+        rankings: { "1" => @answer3.id.to_s, "2" => @answer2.id.to_s }
+      }
+    end
+    assert_equal [ original_vote_id ], player_votes.pluck(:id)
+    assert_equal [ @answer2.id ], Vote.valid_player_votes(room: @room, game_prompt: @game_prompt).pluck(:answer_id)
+
+    SelectWinnerService.new(@game_prompt, @room).call
+    assert_equal @answer2.id, Answer.find_by!(game_prompt: @game_prompt, won: true).id
+    assert_equal 1, CreditsService.new(@game).call[:podium].find { |entry| entry[:user] == @player2 }[:points]
+  end
+
+  test "ranked ballot keeps its ranks and points after room switches to vote once" do
+    @room.update!(voting_style: "ranked_top_3")
+    @game.update!(voting_style: "ranked_top_3")
+    post votes_path, params: {
+      game_prompt_id: @game_prompt.id,
+      rankings: { "1" => @answer2.id.to_s, "2" => @answer3.id.to_s }
+    }
+    original_vote_ids = player_votes.order(:rank).pluck(:id)
+    assert_equal UserStatus::Voted, @user.reload.status
+
+    creator = User.create!(name: "RankedSettingsHost", room: @room, role: User::CREATOR)
+    resume_session_as(@room.code, creator.name)
+    patch update_room_settings_path(@room), params: { room: { voting_style: "vote_once" } }, as: :turbo_stream
+    assert_equal "vote_once", @room.reload.voting_style
+
+    resume_session_as(@room.code, @user.name)
+    get game_prompt_voting_path(@game_prompt)
+    assert_redirected_to game_prompt_results_path(@game_prompt)
+    assert_equal UserStatus::Voted, @user.reload.status
+
+    assert_no_difference("Vote.count") do
+      post votes_path, params: { answer_id: @answer3.id, game_prompt_id: @game_prompt.id }
+    end
+    assert_equal original_vote_ids, player_votes.order(:rank).pluck(:id)
+    assert_equal [ 30, 20 ], Vote.valid_player_votes(room: @room, game_prompt: @game_prompt).order(:rank).map(&:points)
+
+    SelectWinnerService.new(@game_prompt, @room).call
+    assert_equal @answer2.id, Answer.find_by!(game_prompt: @game_prompt, won: true).id
+    assert_equal [ [ @player2.id, 30 ], [ @player3.id, 20 ] ],
+      CreditsService.new(@game).call[:podium].map { |entry| [ entry[:user].id, entry[:points] ] }
+  end
+
   test "a vote for the player's own answer is rejected and a valid retry succeeds" do
     assert_no_difference("Vote.count") do
       post votes_path, params: { answer_id: @own_answer.id, game_prompt_id: @game_prompt.id }
@@ -168,6 +229,7 @@ class VotesControllerTest < ActionDispatch::IntegrationTest
 
   test "a complete ranked ballot stores every rank" do
     @room.update!(voting_style: "ranked_top_3")
+    @game.update!(voting_style: "ranked_top_3")
 
     assert_difference("Vote.count", 2) do
       post votes_path, params: {
@@ -182,6 +244,7 @@ class VotesControllerTest < ActionDispatch::IntegrationTest
 
   test "a partial ranked ballot stores nothing and a complete retry succeeds" do
     @room.update!(voting_style: "ranked_top_3")
+    @game.update!(voting_style: "ranked_top_3")
 
     [
       { "1" => @answer2.id.to_s, "2" => "" },
@@ -206,6 +269,7 @@ class VotesControllerTest < ActionDispatch::IntegrationTest
 
   test "voting page keeps a persisted partial ranked ballot open" do
     @room.update!(voting_style: "ranked_top_3")
+    @game.update!(voting_style: "ranked_top_3")
     Vote.create!(user: @user, answer: @answer2, game: @game, game_prompt: @game_prompt,
       rank: 1, vote_type: "player")
 
@@ -217,6 +281,7 @@ class VotesControllerTest < ActionDispatch::IntegrationTest
 
   test "a persisted partial ranked ballot survives an invalid retry and accepts a complete one" do
     @room.update!(voting_style: "ranked_top_3")
+    @game.update!(voting_style: "ranked_top_3")
     Vote.create!(user: @user, answer: @answer2, game: @game, game_prompt: @game_prompt,
       rank: 1, vote_type: "player")
 
@@ -239,6 +304,7 @@ class VotesControllerTest < ActionDispatch::IntegrationTest
 
   test "ranked persisted votes with ineligible answers accept a complete retry" do
     @room.update!(voting_style: "ranked_top_3")
+    @game.update!(voting_style: "ranked_top_3")
     foreign_answer = Answer.create!(user: @player2, game: @game,
       game_prompt: game_prompts(:two), text: "Other prompt")
 
@@ -285,6 +351,7 @@ class VotesControllerTest < ActionDispatch::IntegrationTest
 
   test "a repeated ranked submission keeps the first ballot" do
     @room.update!(voting_style: "ranked_top_3")
+    @game.update!(voting_style: "ranked_top_3")
     rankings = { "1" => @answer2.id.to_s, "2" => @answer3.id.to_s }
     post votes_path, params: { game_prompt_id: @game_prompt.id, rankings: rankings }
 

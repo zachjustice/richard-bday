@@ -100,7 +100,7 @@ class RoomStatusService
       winners: winners,
       winner: winner,
       answers_sorted_by_votes: answers_sorted_by_points,
-      ranked_voting: @room.ranked_voting?
+      ranked_voting: @room.current_game.ranked_voting?
     }
 
     # Audience favorite calculation (only when audience voted)

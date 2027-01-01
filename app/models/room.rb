@@ -67,26 +67,13 @@ class Room < ApplicationRecord
     [ players.where(status: UserStatus::Voted).count, players.count ]
   end
 
-  # Number of choices a player's ballot must contain: one per rank, capped by
-  # how many answers from other players exist. Zero means the ballot is empty.
+  # The active game's style is fixed when the game starts.
   def required_ballot_size(eligible_answers_count)
-    [ eligible_answers_count, max_ranks ].min
+    current_game.required_ballot_size(eligible_answers_count)
   end
 
-  # A saved player ballot is final only when it has every required choice.
-  # Call while holding the room lock when using this to decide whether to write.
   def player_ballot_complete?(user_id:, game_id:, game_prompt_id:)
-    eligible_answer_ids = Answer.where(game_id: game_id, game_prompt_id: game_prompt_id)
-      .where.not(user_id: user_id).pluck(:id)
-    required = required_ballot_size(eligible_answer_ids.size)
-    saved_votes = Vote.by_players.where(user_id: user_id, game_id: game_id, game_prompt_id: game_prompt_id)
-      .order(:rank).pluck(:rank, :answer_id)
-    return false unless saved_votes.size == required
-
-    saved_answer_ids = saved_votes.map(&:last)
-    return false unless saved_answer_ids.uniq.size == required && (saved_answer_ids - eligible_answer_ids).empty?
-
-    !ranked_voting? || saved_votes.map(&:first) == (1..required).to_a
+    Game.find(game_id).player_ballot_complete?(user_id: user_id, game_prompt_id: game_prompt_id)
   end
 
   def ranked_voting?

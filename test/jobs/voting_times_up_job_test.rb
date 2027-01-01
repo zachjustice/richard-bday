@@ -110,6 +110,7 @@ class VotingTimesUpJobTest < ActionDispatch::IntegrationTest
 
   def ranked_ballot_players_and_answers
     @room.update!(voting_style: "ranked_top_3")
+    @game.update!(voting_style: "ranked_top_3")
     players = 3.times.map do |index|
       User.create!(name: "Voter#{index}-#{SecureRandom.hex(4)}", room: @room, role: User::PLAYER, status: UserStatus::Voting)
     end
