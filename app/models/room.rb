@@ -38,6 +38,21 @@ class Room < ApplicationRecord
     raise "Failed to generate unique room code after #{max_retries} attempts"
   end
 
+  # True while the given prompt of the given game is open for answers.
+  # Callers that write answers should check this while holding the room lock.
+  def accepting_answers_for?(game_id, game_prompt_id)
+    status == RoomStatus::Answering &&
+      game_id.present? && current_game_id == game_id &&
+      current_game&.current_game_prompt_id == game_prompt_id
+  end
+
+  # [answered, total] for the "X of N done" counters. Player pages, host pages
+  # and broadcasts all read this so their counts agree.
+  def answer_progress
+    players = User.players.where(room: self)
+    [ players.where(status: UserStatus::Answered).count, players.count ]
+  end
+
   def ranked_voting?
     voting_style == "ranked_top_3"
   end

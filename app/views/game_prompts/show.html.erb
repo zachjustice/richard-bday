@@ -53,8 +53,7 @@
   </div>
 
     <% if discord_authenticated? %>
-      <% done_count = User.players.where(room: @current_room, status: UserStatus::Answered).count %>
-      <% total_count = User.players.where(room: @current_room).count %>
+      <% done_count, total_count = @current_room.answer_progress %>
       <%= render "shared/players_done_counter", done_count: done_count, total_count: total_count %>
     <% end %>
 </div>

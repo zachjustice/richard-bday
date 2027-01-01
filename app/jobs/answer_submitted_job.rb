@@ -1,5 +1,8 @@
 class AnswerSubmittedJob < ApplicationJob
-  def perform(answer)
+  # `revision` is the answer revision this job was enqueued for. A newer
+  # submission or a "Change Answer" reopen bumps the revision, so a delayed
+  # job for an older revision cannot mark the player as answered.
+  def perform(answer, revision = nil)
     room = answer.game.room
 
     accepted = false
@@ -7,14 +10,14 @@ class AnswerSubmittedJob < ApplicationJob
     users_in_room = answered_users = nil
 
     room.with_lock do
-      game = room.current_game
-      next unless room.status == RoomStatus::Answering &&
-        room.current_game_id == answer.game_id &&
-        game&.current_game_prompt_id == answer.game_prompt_id
+      # nil: enqueued before answers had revisions.
+      current_revision = Answer.where(id: answer.id).pick(:revision)
+      next if current_revision.nil?
+      next unless revision.nil? || current_revision == revision
+      next unless room.accepting_answers_for?(answer.game_id, answer.game_prompt_id)
 
       answer.user.update!(status: UserStatus::Answered)
-      users_in_room = User.players.where(room: room).count
-      answered_users = User.players.where(room: room, status: UserStatus::Answered).count
+      answered_users, users_in_room = room.answer_progress
       should_start_voting = answered_users >= users_in_room
       accepted = true
     end

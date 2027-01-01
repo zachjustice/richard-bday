@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_31_000003) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_01_000001) do
   create_table "answers", force: :cascade do |t|
     t.integer "user_id", null: false
     t.string "text", null: false
@@ -20,6 +20,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_31_000003) do
     t.integer "game_id", null: false
     t.boolean "won"
     t.string "smoothed_text"
+    t.integer "revision", default: 0, null: false
     t.index ["game_id"], name: "index_answers_on_game_id"
     t.index ["game_prompt_id", "game_id", "user_id"], name: "index_answers_on_game_prompt_id_and_game_id_and_user_id", unique: true
     t.index ["game_prompt_id", "user_id"], name: "index_game_prompts_on_game_prompt_id_and_room_id_and_user_id", unique: true

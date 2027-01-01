@@ -21,8 +21,7 @@
       <% end %>
     </div>
 
-    <% answered = User.players.where(room: @current_room, status: UserStatus::Answered).count %>
-    <% total = User.players.where(room: @current_room).count %>
+    <% answered, total = @current_room.answer_progress %>
     <%= render "shared/players_done_counter", done_count: answered, total_count: total %>
   </div>
 

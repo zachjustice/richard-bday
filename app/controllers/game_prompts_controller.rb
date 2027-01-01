@@ -33,7 +33,30 @@ class GamePromptsController < ApplicationController
   def change_answer
     return turbo_nav_or_redirect_to show_room_path if @current_user.audience?
 
-    @current_user.update!(status: UserStatus::Answering)
+    game_prompt_id = params[:id].to_i
+    reopened = false
+    answered_users = users_in_room = nil
+
+    @current_room.with_lock do
+      next unless @current_room.accepting_answers_for?(@current_room.current_game_id, game_prompt_id)
+
+      # Invalidate any queued AnswerSubmittedJob for the previous submission so
+      # it cannot flip this player back to Answered. update_all skips the
+      # after_commit hook, so reopening does not enqueue a new job.
+      Answer.where(
+        game_prompt_id: game_prompt_id,
+        user_id: @current_user.id,
+        game_id: @current_room.current_game_id
+      ).update_all([ "revision = revision + 1, updated_at = ?", Time.current ])
+      @current_user.update!(status: UserStatus::Answering)
+      answered_users, users_in_room = @current_room.answer_progress
+      reopened = true
+    end
+
+    unless reopened
+      flash[:alert] = "This round is closed. Your answer can no longer be changed."
+      return turbo_nav_or_redirect_to path_for_current_phase(@current_room, @current_user)
+    end
 
     Turbo::StreamsChannel.broadcast_replace_to(
       "rooms:#{@current_room.id}:answers",
@@ -51,8 +74,6 @@ class GamePromptsController < ApplicationController
     )
 
     # Update "X of N done" counter
-    users_in_room = User.players.where(room: @current_room).count
-    answered_users = User.players.where(room: @current_room, status: UserStatus::Answered).count
     Turbo::StreamsChannel.broadcast_action_to(
       "rooms:#{@current_room.id}:avatar-status",
       action: :update,
@@ -60,7 +81,7 @@ class GamePromptsController < ApplicationController
       html: "#{answered_users} of #{users_in_room}"
     )
 
-    turbo_nav_or_redirect_to game_prompt_path(params[:id])
+    turbo_nav_or_redirect_to game_prompt_path(game_prompt_id)
   end
 
   def voting
