@@ -32,4 +32,23 @@ class CableAuthControllerTest < ActionDispatch::IntegrationTest
 
     assert_response :unauthorized
   end
+
+  test "issues a fresh ticket on every request while the activity is valid" do
+    activity_token = DiscordActivityToken.create_for_user(users(:one))
+    headers = { "Authorization" => "Bearer #{activity_token.token}" }
+
+    post cable_auth_path, headers: headers
+    first = response.parsed_body["cable_token"]
+
+    travel 23.hours do
+      post cable_auth_path, headers: headers
+      assert_response :success
+      refute_equal first, response.parsed_body["cable_token"]
+    end
+
+    travel 25.hours do
+      post cable_auth_path, headers: headers
+      assert_response :unauthorized
+    end
+  end
 end

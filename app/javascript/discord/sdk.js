@@ -47,7 +47,11 @@ class DiscordActivityManager {
     return data
   }
 
-  async getCableToken() {
+  // Exchange the activity token for a fresh single-use cable ticket.
+  // Resolves to { status: "ok", ticket } | { status: "expired" } | { status: "error" }.
+  async requestCableToken() {
+    if (!this.auth?.token) return { status: "expired" }
+
     const response = await fetch("/cable/auth", {
       method: "POST",
       headers: {
@@ -56,8 +60,11 @@ class DiscordActivityManager {
       }
     })
 
+    if (response.status === 401) return { status: "expired" }
+    if (!response.ok) return { status: "error" }
+
     const data = await response.json()
-    return data.cable_token
+    return data.cable_token ? { status: "ok", ticket: data.cable_token } : { status: "error" }
   }
 
   getAuthToken() {

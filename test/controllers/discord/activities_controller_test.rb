@@ -1,4 +1,5 @@
 require "test_helper"
+require "minitest/mock"
 
 class Discord::ActivitiesControllerTest < ActionDispatch::IntegrationTest
   test "launch renders without authentication" do
@@ -219,5 +220,102 @@ class Discord::ActivitiesControllerTest < ActionDispatch::IntegrationTest
   test "fake bearer token does not authenticate" do
     get show_room_path, headers: { "Authorization" => "Bearer fake_token" }
     assert_response :unauthorized
+  end
+
+  test "concurrent launches of a new instance converge on one room, creator, and player" do
+    # Another launch commits the room, creator and player between our lookups
+    # and our inserts: our find_by calls miss, then the inserts hit the unique
+    # indexes.
+    winner_room = Room.create!(code: Room.generate_unique_code, discord_instance_id: "race-instance",
+                               discord_channel_id: "ch-race", is_discord_activity: true)
+    User.create!(name: "Creator-#{winner_room.code}", room_id: winner_room.id, role: User::CREATOR)
+    winner_player = User.create!(name: "Racer", room_id: winner_room.id, role: User::NAVIGATOR,
+                                 discord_id: "discord_racer", discord_username: "racer")
+
+    room_lookups = 0
+    original_room_find_by = Room.method(:find_by)
+    stale_room_find_by = lambda do |*args, **kwargs|
+      room_lookups += 1
+      room_lookups == 1 ? nil : original_room_find_by.call(*args, **kwargs)
+    end
+
+    player_lookups = 0
+    original_user_find_by = User.method(:find_by)
+    stale_user_find_by = lambda do |*args, **kwargs|
+      if args.first.is_a?(Hash) && args.first.key?(:discord_id) || kwargs.key?(:discord_id)
+        player_lookups += 1
+        next nil if player_lookups == 1
+      end
+      original_user_find_by.call(*args, **kwargs)
+    end
+
+    stub_discord("discord_racer", "racer", "Racer") do
+      Room.stub(:find_by, stale_room_find_by) do
+        User.stub(:find_by, stale_user_find_by) do
+          assert_no_difference [ "Room.count", "User.count" ] do
+            post discord_activity_auth_callback_path,
+                 params: { code: "c", instance_id: "race-instance", channel_id: "ch-race" }, as: :json
+          end
+        end
+      end
+    end
+
+    assert_response :success
+    assert_equal winner_room.id, response.parsed_body["room"]["id"]
+    assert_equal winner_player.id, response.parsed_body["user"]["id"]
+    assert_equal 1, User.creator.where(room: winner_room).count
+    assert DiscordActivityToken.find_by_token(response.parsed_body["token"]).valid_token?
+  end
+
+  test "new activity room is created together with exactly one creator" do
+    stub_discord("discord_fresh", "fresh", "Fresh") do
+      post discord_activity_auth_callback_path,
+           params: { code: "c", instance_id: "fresh-instance", channel_id: "ch-fresh" }, as: :json
+    end
+
+    assert_response :success
+    room = Room.find(response.parsed_body["room"]["id"])
+    assert_equal 1, User.creator.where(room: room).count
+  end
+
+  test "players joining an empty room at once keep a single navigator" do
+    room = Room.create!(code: Room.generate_unique_code, discord_instance_id: "nav-race",
+                        discord_channel_id: "ch-nav", is_discord_activity: true)
+    User.create!(name: "Creator-#{room.code}", room_id: room.id, role: User::CREATOR)
+    # First racer already committed as Navigator, but our count ran before it.
+    first = User.create!(name: "First", room_id: room.id, role: User::NAVIGATOR,
+                         discord_id: "nav_first", discord_username: "first")
+
+    players_scope = User.players
+    empty_count = Object.new
+    def empty_count.where(*) = self
+    def empty_count.count = 0
+
+    stub_discord("nav_second", "second", "Second") do
+      User.stub(:players, ->(*) { empty_count }) do
+        post discord_activity_auth_callback_path,
+             params: { code: "c", instance_id: "nav-race", channel_id: "ch-nav" }, as: :json
+      end
+    end
+
+    assert_response :success
+    assert_equal "Player", response.parsed_body["user"]["role"]
+    assert_equal [ first.id ], players_scope.where(room: room, role: User::NAVIGATOR).pluck(:id)
+  end
+
+  private
+
+  def stub_discord(discord_id, username, global_name, &block)
+    token_response = Net::HTTPOK.new("1.1", "200", "OK")
+    token_response.instance_variable_set(:@read, true)
+    token_response.body = { "access_token" => "discord_access_#{discord_id}" }.to_json
+
+    user_response = Net::HTTPOK.new("1.1", "200", "OK")
+    user_response.instance_variable_set(:@read, true)
+    user_response.body = { "id" => discord_id, "username" => username, "global_name" => global_name }.to_json
+
+    responses = [ token_response, user_response ]
+    call_count = 0
+    Net::HTTP.stub_any_instance(:request, ->(_req) { responses[call_count].tap { call_count += 1 } }, &block)
   end
 end

@@ -81,8 +81,12 @@ module ApplicationCable
     private
       def set_current_user
         # Try Discord cable token first (passed as query param)
+        # Tickets are single-use: each (re)connect must fetch a fresh one from
+        # POST /cable/auth, which only issues them while the activity is valid.
         if (cable_token = request.params[:cable_token])
-          user_id = Rails.cache.read("cable_token:#{cable_token}")
+          cache_key = "cable_token:#{cable_token}"
+          user_id = Rails.cache.read(cache_key)
+          Rails.cache.delete(cache_key) if user_id
           if user_id
             self.current_user = User.find_by(id: user_id)
             return self.current_user

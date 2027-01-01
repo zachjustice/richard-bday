@@ -49,6 +49,36 @@ class ApplicationCable::ConnectionTest < ActionCable::Connection::TestCase
     end
   end
 
+  test "cable token is single-use so each reconnect needs a fresh ticket" do
+    cable_token = SecureRandom.urlsafe_base64(32)
+    with_memory_cache do
+      Rails.cache.write("cable_token:#{cable_token}", @user.id, expires_in: 30.seconds)
+      connect params: { cable_token: cable_token }
+      assert_equal @user.id, connection.current_user.id
+      disconnect
+
+      assert_reject_connection { connect params: { cable_token: cable_token } }
+    end
+  end
+
+  test "reconnect with a renewed ticket from cable auth is admitted" do
+    activity_token = DiscordActivityToken.create_for_user(@user)
+    with_memory_cache do
+      first = issue_ticket(activity_token)
+      connect params: { cable_token: first }
+      disconnect
+
+      travel 1.minute do
+        assert_reject_connection { connect params: { cable_token: first } }
+
+        renewed = issue_ticket(activity_token)
+        refute_equal first, renewed
+        connect params: { cable_token: renewed }
+        assert_equal @user.id, connection.current_user.id
+      end
+    end
+  end
+
   # Audience connection tests
 
   test "audience user connect sets is_active to true" do
@@ -88,6 +118,13 @@ class ApplicationCable::ConnectionTest < ActionCable::Connection::TestCase
   end
 
   private
+
+  def issue_ticket(activity_token)
+    session = ActionDispatch::Integration::Session.new(Rails.application)
+    session.post "/cable/auth", headers: { "Authorization" => "Bearer #{activity_token.token}" }
+    assert_equal 200, session.response.status
+    session.response.parsed_body["cable_token"]
+  end
 
   def with_memory_cache
     original_cache = Rails.cache

@@ -109,6 +109,10 @@ module Discord
       nil
     end
 
+    # Concurrent launches (double clicks, several Discord clients for the same
+    # account, or many players opening a fresh instance at once) race on the
+    # room/player unique indexes. Whoever loses re-reads the winner's row, so
+    # every launch converges on the same room, creator, and player.
     def find_or_create_discord_player(room, discord_user)
       existing = User.find_by(discord_id: discord_user["id"], room_id: room.id)
       return existing if existing
@@ -116,13 +120,28 @@ module Discord
       player_count = User.players.where(room_id: room.id).count
       role = player_count == 0 ? User::NAVIGATOR : User::PLAYER
 
-      User.create!(
+      player = User.create!(
         name: discord_user["global_name"].presence || discord_user["username"],
         room_id: room.id,
         role: role,
         discord_id: discord_user["id"],
         discord_username: discord_user["username"]
       )
+      settle_navigator(room, player)
+    rescue ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid
+      # The winning launch's row trips either the (room_id, discord_id) index or
+      # the name/avatar uniqueness validations first.
+      User.find_by(discord_id: discord_user["id"], room_id: room.id) || raise
+    end
+
+    # Two players who join an empty room simultaneously both see zero players
+    # and claim Navigator. Keep only the earliest one.
+    def settle_navigator(room, player)
+      return player unless player.navigator?
+
+      earlier_navigator = User.where(room_id: room.id, role: User::NAVIGATOR).where("id < ?", player.id).exists?
+      player.update!(role: User::PLAYER) if earlier_navigator
+      player
     end
 
     def find_or_create_room_creator(room)
@@ -138,12 +157,20 @@ module Discord
       room = Room.find_by(discord_instance_id: instance_id)
       return room if room
 
-      Room.create!(
-        code: Room.generate_unique_code,
-        discord_instance_id: instance_id,
-        discord_channel_id: channel_id,
-        is_discord_activity: true
-      )
+      # Create the room and its creator atomically so a launch that finds the
+      # room never races another launch into creating a second creator.
+      Room.transaction do
+        room = Room.create!(
+          code: Room.generate_unique_code,
+          discord_instance_id: instance_id,
+          discord_channel_id: channel_id,
+          is_discord_activity: true
+        )
+        find_or_create_room_creator(room)
+        room
+      end
+    rescue ActiveRecord::RecordNotUnique
+      Room.find_by!(discord_instance_id: instance_id)
     end
   end
 end
