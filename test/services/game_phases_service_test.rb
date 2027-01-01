@@ -105,6 +105,34 @@ class GamePhasesServiceTest < ActiveSupport::TestCase
     assert_equal "test-voting-job-id", called_with
   end
 
+  test "move_to_voting leaves a room that already left Answering untouched" do
+    @room.update!(status: RoomStatus::Voting)
+    @game.update!(voting_timer_job_id: "existing-voting-job")
+
+    assert_not GamePhasesService.new(@room).move_to_voting
+
+    assert_equal RoomStatus::Voting, @room.reload.status
+    assert_equal "existing-voting-job", @game.reload.voting_timer_job_id
+  end
+
+  test "move_to_voting runs only once when two triggers race" do
+    first = GamePhasesService.new(Room.find(@room.id))
+    second = GamePhasesService.new(Room.find(@room.id))
+    [ first, second ].each { |s| s.define_singleton_method(:update_room_status_view) { |*| } }
+
+    assert first.move_to_voting
+    assert_not second.move_to_voting
+    assert_equal RoomStatus::Voting, @room.reload.status
+  end
+
+  test "move_to_results leaves a room that already left Voting untouched" do
+    @room.update!(status: RoomStatus::Answering)
+
+    assert_not GamePhasesService.new(@room).move_to_results
+
+    assert_equal RoomStatus::Answering, @room.reload.status
+  end
+
   test "broadcast_avatar_accolades broadcasts replace_to for each player" do
     suffix = SecureRandom.hex(4)
     user_a = User.create!(name: "PA#{suffix}", room: @room, role: User::PLAYER)

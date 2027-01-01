@@ -140,6 +140,7 @@ class GameFlowIntegrationTest < ActionDispatch::IntegrationTest
 
     # Mark one as winner (simulate results)
     answer1_p2.update!(won: true)
+    @room.update!(status: RoomStatus::Results)
 
     # Step 9: Advance to final results (no more prompts)
     resume_session_as(@room.code, @creator.name)

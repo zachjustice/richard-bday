@@ -9,18 +9,29 @@ class GamePhasesService
     end
   end
 
+  # Answering -> Voting. Returns false, changing nothing, when the room has
+  # already left Answering (a timer and the last answer can race here).
   def move_to_voting
-    User.players.where(room: @room).update_all(status: UserStatus::Voting)
+    moved = false
+    @room.with_lock do
+      game = @room.current_game
+      next unless @room.status == RoomStatus::Answering && game&.current_game_prompt_id
+
+      User.players.where(room: @room).update_all(status: UserStatus::Voting)
+
+      # Cancel answering timer if everyone answered early
+      cancel_scheduled_job(game.answering_timer_job_id)
+
+      # Schedule deadline for voting
+      next_game_phase_time = Time.now + @room.time_to_vote_seconds + GameConstants::COUNTDOWN_FORGIVENESS_SECONDS
+      job = VotingTimesUpJob.set(wait_until: next_game_phase_time).perform_later(@room, game.current_game_prompt_id)
+      game.update!(next_game_phase_time: next_game_phase_time, voting_timer_job_id: job.job_id)
+      @room.update!(status: RoomStatus::Voting)
+      moved = true
+    end
+    return false unless moved
+
     broadcast_avatar_accolades
-
-    # Cancel answering timer if everyone answered early
-    cancel_scheduled_job(@room.current_game.answering_timer_job_id)
-
-    # Schedule deadline for voting
-    next_game_phase_time = Time.now + @room.time_to_vote_seconds + GameConstants::COUNTDOWN_FORGIVENESS_SECONDS
-    job = VotingTimesUpJob.set(wait_until: next_game_phase_time).perform_later(@room, @room.current_game.current_game_prompt_id)
-    @room.current_game.update!(next_game_phase_time: next_game_phase_time, voting_timer_job_id: job.job_id)
-    @room.update!(status: RoomStatus::Voting)
 
     status_data = RoomStatusService.new(@room).call
     update_room_status_view("rooms/status/voting", status_data)
@@ -30,13 +41,24 @@ class GamePhasesService
       action: :navigate,
       target: "/game_prompts/#{@room.current_game.current_game_prompt.id}/voting",
     )
+    true
   end
 
+  # Voting -> Results. Returns false, changing nothing, when the room has
+  # already left Voting (a timer and the last vote can race here).
   def move_to_results
-    # Cancel voting timer if everyone voted early
-    cancel_scheduled_job(@room.current_game.voting_timer_job_id)
+    moved = false
+    @room.with_lock do
+      game = @room.current_game
+      next unless @room.status == RoomStatus::Voting && game&.current_game_prompt_id
 
-    @room.update!(status: RoomStatus::Results)
+      # Cancel voting timer if everyone voted early
+      cancel_scheduled_job(game.voting_timer_job_id)
+
+      @room.update!(status: RoomStatus::Results)
+      moved = true
+    end
+    return false unless moved
 
     broadcast_avatar_accolades
 
@@ -48,6 +70,7 @@ class GamePhasesService
       action: :navigate,
       target: "/game_prompts/#{@room.current_game.current_game_prompt.id}/results",
     )
+    true
   end
 
   # Broadcast Turbo Stream to update the status page with the given partial and status_data
