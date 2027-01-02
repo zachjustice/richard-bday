@@ -57,6 +57,20 @@ class ApplicationController < ActionController::Base
     end
   end
 
+  # Editor delete that a model refused (e.g. the record is used in a game).
+  # Turbo requests keep the item on the page and show the reason; HTML
+  # requests go back with the reason as an alert.
+  def report_blocked_delete(message, fallback_path:)
+    respond_to do |format|
+      format.turbo_stream do
+        flash.now[:alert] = message
+        render turbo_stream: turbo_stream.replace("flash-messages", partial: "shared/flash_messages"),
+          status: :unprocessable_entity
+      end
+      format.html { redirect_to fallback_path, alert: message }
+    end
+  end
+
   def set_round_info
     game = @current_room&.current_game
     return unless game&.current_game_prompt

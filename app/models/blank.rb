@@ -1,7 +1,8 @@
 # app/models/blank.rb
 class Blank < ApplicationRecord
   belongs_to :story
-  has_many :game_prompts, dependent: :destroy
+  # Games reference blanks for their rounds and final story text.
+  has_many :game_prompts, dependent: :restrict_with_error
   has_many :story_prompts, dependent: :destroy
   has_many :prompts, through: :story_prompts
 

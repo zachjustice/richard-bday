@@ -147,7 +147,11 @@ class RoomsController < ApplicationController
       raise ActiveRecord::Rollback unless game&.current_game_prompt
       raise ActiveRecord::Rollback unless game.current_game_prompt_id.to_s == expected_game_prompt_id
 
-      next_game_prompt_id = GamePrompt.find_by(game_id: game.id, order: game.current_game_prompt.order + 1)&.id
+      # Take the next round by order rather than order + 1, so a gap in the
+      # sequence cannot end the game early.
+      next_game_prompt_id = GamePrompt.where(game_id: game.id)
+        .where(GamePrompt.arel_table[:order].gt(game.current_game_prompt.order))
+        .order(:order).pick(:id)
       if next_game_prompt_id.nil?
         room.update!(status: RoomStatus::FinalResults)
       else
@@ -573,7 +577,7 @@ class RoomsController < ApplicationController
     selected_prompts = []
     game_prompts = blanks.map.with_index do |blank, order|
       # Select a random unchosen prompt associated with this story
-      available = StoryPrompt.where(blank: blank).where.not(id: selected_prompts)
+      available = StoryPrompt.where(blank: blank).where.not(prompt_id: selected_prompts)
       if available.empty?
         raise TransitionFailed, "No prompts available for blank #{blank.id} (tags: #{blank.tags}) in story #{story.id}"
       end

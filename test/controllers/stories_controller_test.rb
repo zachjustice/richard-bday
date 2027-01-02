@@ -101,11 +101,11 @@ class StoriesControllerTest < ActionDispatch::IntegrationTest
 
   test "update allowed for story owner" do
     sign_in_as_editor(@editor_session_one)
-    patch story_path(@published_story), params: { story: { title: "Updated Title" } }
+    story = Story.create!(title: "Editable #{SecureRandom.hex(4)}", original_text: "Original", text: "Original", author: @editor_one)
+    patch story_path(story), params: { story: { title: "Updated Title" } }
 
-    assert_redirected_to edit_story_path(@published_story)
-    @published_story.reload
-    assert_equal "Updated Title", @published_story.title
+    assert_redirected_to edit_story_path(story)
+    assert_equal "Updated Title", story.reload.title
   end
 
   test "update redirects non-owner" do
@@ -116,6 +116,32 @@ class StoriesControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to stories_path
     @published_story.reload
     assert_equal original_title, @published_story.title
+  end
+
+  test "played story text and title edits preserve the round and final story" do
+    sign_in_as_editor(@editor_session_one)
+    suffix = SecureRandom.hex(4)
+    story = Story.create!(title: "Played #{suffix}", text: "Draft", original_text: "Draft", author: @editor_one)
+    blank = Blank.create!(story: story, tags: "noun")
+    original_text = "The {#{blank.id}} arrived."
+    story.update!(text: original_text)
+    room = Room.create!(code: "played#{suffix}")
+    game = Game.create!(story: story, room: room)
+    round = GamePrompt.create!(game: game, blank: blank, prompt: prompts(:one), order: 0)
+    original_title = story.title
+
+    patch story_path(story), params: { story: { text: "The blank vanished." } }
+    assert_response :unprocessable_entity
+    assert_select "#story_form", text: /Text.*played in a game/
+    assert_equal original_text, story.reload.text
+    assert_equal blank.id, round.reload.blank_id
+    assert_equal original_text, FinalStoryService.new(game).call[:story_text]
+
+    patch story_path(story), params: { story: { title: "Rewritten #{suffix}" } }
+    assert_response :unprocessable_entity
+    assert_select "#story_form", text: /Title.*played in a game/
+    assert_equal original_title, story.reload.title
+    assert_equal original_text, FinalStoryService.new(game).call[:story_text]
   end
 
   # Destroy tests

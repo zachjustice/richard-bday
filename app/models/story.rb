@@ -5,13 +5,17 @@ class Story < ApplicationRecord
   validates :original_text, presence: true
   validates :text, presence: true
   validates_slur_free :title, :original_text, :text
+  validate :played_content_unchanged, on: :update
 
   belongs_to :author, class_name: "Editor", optional: true
+  has_one :game
+  # Played stories back their games' rounds and final stories. The restriction
+  # is declared before the dependent blanks/prompts so it is checked first.
+  has_many :games, dependent: :restrict_with_error
   has_many :story_prompts, dependent: :destroy
   has_many :blanks, dependent: :destroy
   has_many :story_genres, dependent: :destroy
   has_many :genres, through: :story_genres
-  has_one :game
 
   scope :published, -> { where(published: true) }
   scope :owned_by, ->(editor) { where(author: editor) }
@@ -22,6 +26,13 @@ class Story < ApplicationRecord
       where(published: true)
     end
   }
+
+  def played_content_unchanged
+    return unless (will_save_change_to_text? || will_save_change_to_title?) && games.exists?
+
+    errors.add(:text, "cannot be changed after this story has been played in a game") if will_save_change_to_text?
+    errors.add(:title, "cannot be changed after this story has been played in a game") if will_save_change_to_title?
+  end
 
   def owned_by?(editor)
     author_id == editor&.id

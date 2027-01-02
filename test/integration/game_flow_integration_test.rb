@@ -3,13 +3,15 @@ require "test_helper"
 class GameFlowIntegrationTest < ActionDispatch::IntegrationTest
   setup do
     # Load fixtures
-    @story = stories(:one)
-    @blank1 = blanks(:one)  # animal,noun
-    @blank2 = blanks(:two)  # adjective
+    @story = Story.create!(title: "Game flow #{SecureRandom.hex(4)}", original_text: "Original", text: "Draft", published: true)
+    @blank1 = Blank.create!(story: @story, tags: "animal,noun")
+    @blank2 = Blank.create!(story: @story, tags: "adjective")
     @prompt1 = prompts(:one)  # Name an animal
     @prompt2 = prompts(:two)  # Give me an adjective
+    StoryPrompt.create!(story: @story, blank: @blank1, prompt: @prompt1)
+    StoryPrompt.create!(story: @story, blank: @blank2, prompt: @prompt2)
 
-    # Update story text with actual blank IDs (like seeds.rb does)
+    # Set the story text before starting its game.
     @story.update!(
       text: "Once upon a time there was a {#{@blank1.id}} creature who was very {#{@blank2.id}}."
     )

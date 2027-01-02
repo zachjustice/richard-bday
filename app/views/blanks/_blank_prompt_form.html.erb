@@ -6,6 +6,14 @@
 
   <input type="hidden" name="prompt[context]" value="story_edit">
 
+  <% if prompt.errors.any? %>
+    <div class="text-error" role="alert">
+      <% prompt.errors.full_messages.each do |message| %>
+        <p><%= message %></p>
+      <% end %>
+    </div>
+  <% end %>
+
   <div class="flex flex-col gap-1">
     <%= form.text_area :description,
         rows: 2,

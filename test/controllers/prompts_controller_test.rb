@@ -136,7 +136,7 @@ class PromptsControllerTest < ActionDispatch::IntegrationTest
   # Tests for PromptsController#update_prompt
 
   test "update_prompt should update owned prompt" do
-    @prompt.update!(creator: @editor)
+    @prompt = prompts(:three)
 
     patch "/prompts/#{@prompt.id}", params: {
       prompt: {

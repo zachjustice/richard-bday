@@ -10,7 +10,7 @@ class StoryBlanksUpdateService
     @blank = blank
     @creator = creator
     @tags = params[:tags].split(",").map(&:strip).join(",")
-    @existing_prompt_ids = Array(params[:existing_prompt_ids]).reject(&:blank?).map(&:to_i)
+    @existing_prompt_ids = Array(params[:existing_prompt_ids]).map(&:strip).reject(&:blank?)
     @new_prompts = Array(params[:new_prompts]).each { |p| p[:description] = p[:description].strip }.reject { |p| p[:description].blank? }
     @errors = []
   end
@@ -22,7 +22,7 @@ class StoryBlanksUpdateService
     ActiveRecord::Base.transaction do
       update_blank_tags
       new_prompt_records = create_new_prompts
-      all_prompt_ids = @existing_prompt_ids + new_prompt_records.map(&:id)
+      all_prompt_ids = (@existing_prompt_ids.map(&:to_i) + new_prompt_records.map(&:id)).uniq
       sync_story_prompts(all_prompt_ids)
     end
 
@@ -49,6 +49,28 @@ class StoryBlanksUpdateService
         @errors << "New prompt #{index + 1} description can't be blank"
       end
     end
+
+    validate_existing_prompts_resolve
+  end
+
+  # Every submitted prompt id must resolve to a prompt; otherwise the blank
+  # would be saved with fewer prompts than the editor chose.
+  def validate_existing_prompts_resolve
+    requested = @existing_prompt_ids.uniq
+    return if requested.empty?
+
+    malformed = requested.reject { |id| /\A[1-9]\d*\z/.match?(id) }
+    if malformed.any?
+      @errors << "Invalid prompt IDs: #{malformed.join(', ')}"
+      return
+    end
+
+    found = Prompt.where(id: requested).pluck(:id).map(&:to_s)
+    missing = requested - found
+    return if missing.empty?
+
+    @errors << "#{missing.size == 1 ? 'Prompt' : 'Prompts'} not found: #{missing.join(', ')}. " \
+               "#{missing.size == 1 ? 'It' : 'They'} may have been deleted; reload and choose again."
   end
 
   def update_blank_tags

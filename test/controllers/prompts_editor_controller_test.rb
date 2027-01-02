@@ -72,13 +72,12 @@ class PromptsEditorControllerTest < ActionDispatch::IntegrationTest
 
   test "update_prompt allowed for prompt creator" do
     sign_in_as_editor(@editor_session_one)
-    patch update_prompt_path(@prompt_one), params: {
+    patch update_prompt_path(@prompt_three), params: {
       prompt: { description: "Updated description" }
     }
 
     assert_redirected_to prompts_index_path
-    @prompt_one.reload
-    assert_equal "Updated description", @prompt_one.description
+    assert_equal "Updated description", @prompt_three.reload.description
   end
 
   test "update_prompt forbidden for non-creator" do
@@ -91,6 +90,21 @@ class PromptsEditorControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to prompts_index_path
     @prompt_one.reload
     assert_equal original_description, @prompt_one.description
+  end
+
+  test "dealt prompt description edit preserves the round question" do
+    sign_in_as_editor(@editor_session_one)
+    original_description = @prompt_one.description
+    round = game_prompts(:one)
+
+    patch update_prompt_path(@prompt_one), params: {
+      prompt: { description: "A different question" }
+    }
+
+    assert_response :unprocessable_entity
+    assert_select "body", text: /Description.*used in a game/
+    assert_equal original_description, @prompt_one.reload.description
+    assert_equal original_description, round.reload.prompt.description
   end
 
   # Destroy tests

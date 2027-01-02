@@ -2,9 +2,11 @@ require "application_system_test_case"
 
 class GameFlowTest < ApplicationSystemTestCase
   setup do
-    @story = stories(:one)
-    @blank1 = blanks(:one)
-    @blank2 = blanks(:two)
+    @story = Story.create!(title: "System flow #{SecureRandom.hex(4)}", original_text: "Original", text: "Draft", published: true)
+    @blank1 = Blank.create!(story: @story, tags: "animal,noun")
+    @blank2 = Blank.create!(story: @story, tags: "adjective")
+    StoryPrompt.create!(story: @story, blank: @blank1, prompt: prompts(:one))
+    StoryPrompt.create!(story: @story, blank: @blank2, prompt: prompts(:two))
 
     @story.update!(
       text: "Once upon a time there was a {#{@blank1.id}} creature who was very {#{@blank2.id}}."

@@ -1,6 +1,8 @@
 require "test_helper"
 
 class FinalStoryServiceTest < ActiveSupport::TestCase
+  # Scenario text is set directly after game creation to exercise final story
+  # rendering; editor changes to played stories have separate request coverage.
   def setup
     suffix = SecureRandom.hex(4)
 
@@ -9,10 +11,11 @@ class FinalStoryServiceTest < ActiveSupport::TestCase
 
     @room = Room.create!(code: "fs#{suffix}", status: RoomStatus::FinalResults, voting_style: "vote_once")
     @story = Story.create!(title: "FS #{suffix}", text: "placeholder", original_text: "original", published: true)
-    @game = Game.create!(story: @story, room: @room)
-
     @blank1 = Blank.create!(story: @story, tags: "noun")
     @blank2 = Blank.create!(story: @story, tags: "adj")
+
+    @story.update!(text: "The {#{@blank1.id}} was {#{@blank2.id}}.")
+    @game = Game.create!(story: @story, room: @room)
 
     @editor = Editor.create!(username: "fs#{suffix}", email: "fs#{suffix}@test.com", password: "password123", password_confirmation: "password123")
     @prompt1 = Prompt.create!(description: "FS prompt1 #{suffix}", tags: "noun", creator: @editor)
@@ -27,7 +30,7 @@ class FinalStoryServiceTest < ActiveSupport::TestCase
   end
 
   test "maps winning answers to blank placeholders" do
-    @story.update!(text: "The {#{@blank1.id}} was very {#{@blank2.id}}.")
+    @story.update_column(:text, "The {#{@blank1.id}} was very {#{@blank2.id}}.")
     Answer.create!(game_prompt: @gp1, game: @game, user: @player, text: "cat", won: true)
     Answer.create!(game_prompt: @gp2, game: @game, user: @player, text: "fluffy", won: true)
 
@@ -40,7 +43,7 @@ class FinalStoryServiceTest < ActiveSupport::TestCase
   end
 
   test "uses smoothed_text when available" do
-    @story.update!(text: "The {#{@blank1.id}} was great.")
+    @story.update_column(:text, "The {#{@blank1.id}} was great.")
     answer = Answer.create!(game_prompt: @gp1, game: @game, user: @player, text: "dog", won: true)
     answer.update!(smoothed_text: "adorable puppy")
 
@@ -51,7 +54,6 @@ class FinalStoryServiceTest < ActiveSupport::TestCase
   end
 
   test "selects a missing winner so the final story is complete" do
-    @story.update!(text: "The {#{@blank1.id}} was {#{@blank2.id}}.")
     dog = Answer.create!(game_prompt: @gp1, game: @game, user: @player, text: "dog", won: false)
     Answer.create!(game_prompt: @gp2, game: @game, user: @player, text: "fluffy", won: true)
 
@@ -64,7 +66,6 @@ class FinalStoryServiceTest < ActiveSupport::TestCase
 
   test "no answers for a round: fills the blank with the default answer" do
     User.create!(name: "Creator-#{@room.code}", room: @room, role: User::CREATOR)
-    @story.update!(text: "The {#{@blank1.id}} was {#{@blank2.id}}.")
     Answer.create!(game_prompt: @gp2, game: @game, user: @player, text: "fluffy", won: true)
 
     result = FinalStoryService.new(@game).call
@@ -76,7 +77,7 @@ class FinalStoryServiceTest < ActiveSupport::TestCase
   test "flags blanks that still have no winner and fills them" do
     # No creator to own a default answer, and a blank with no round at all.
     orphan = Blank.create!(story: @story, tags: "verb")
-    @story.update!(text: "The {#{@blank1.id}} can {#{orphan.id}}.")
+    @story.update_column(:text, "The {#{@blank1.id}} can {#{orphan.id}}.")
 
     result = nil
     logged = capture_log { result = FinalStoryService.new(@game).call }
@@ -90,7 +91,7 @@ class FinalStoryServiceTest < ActiveSupport::TestCase
 
   test "does not select winners before the endgame" do
     @room.update!(status: RoomStatus::Answering)
-    @story.update!(text: "The {#{@blank1.id}} was great.")
+    @story.update_column(:text, "The {#{@blank1.id}} was great.")
     dog = Answer.create!(game_prompt: @gp1, game: @game, user: @player, text: "dog", won: false)
 
     FinalStoryService.new(@game).call
@@ -99,7 +100,7 @@ class FinalStoryServiceTest < ActiveSupport::TestCase
   end
 
   test "returns original story text" do
-    @story.update!(text: "The {#{@blank1.id}} was great.")
+    @story.update_column(:text, "The {#{@blank1.id}} was great.")
 
     result = FinalStoryService.new(@game).call
 
