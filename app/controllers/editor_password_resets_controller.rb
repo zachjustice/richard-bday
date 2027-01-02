@@ -68,14 +68,14 @@ class EditorPasswordResetsController < ApplicationController
       return render :edit, status: :unprocessable_entity
     end
 
-    if @reset.editor.update(password: params[:password])
-      @reset.mark_used!
-      # Invalidate all existing sessions for security
-      @reset.editor.editor_sessions.destroy_all
+    case @reset.redeem(params[:password])
+    when :redeemed
       redirect_to editor_login_path, notice: "Password updated successfully. Please log in."
-    else
+    when :invalid_password
       flash.now[:alert] = @reset.editor.errors.full_messages.join(", ")
       render :edit, status: :unprocessable_entity
+    else
+      redirect_to editor_login_path, alert: "Invalid or expired reset link."
     end
   end
 end
