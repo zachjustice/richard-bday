@@ -1,4 +1,5 @@
 require "test_helper"
+require "minitest/stub_any_instance"
 
 class EditorPasswordsControllerTest < ActionDispatch::IntegrationTest
   setup do
@@ -27,6 +28,33 @@ class EditorPasswordsControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to editor_settings_path
     assert_equal "Your password has been updated.", flash[:notice]
     assert @editor.reload.authenticate("newpassword456")
+  end
+
+  test "rejects a settings change when a reset redeems after authentication" do
+    sign_in_as_editor(@editor_session)
+    settings_session = @editor.editor_sessions.order(:id).last
+    reset, _token = EditorPasswordReset.create_with_token(editor: @editor)
+    reset_result = nil
+
+    Editor.stub_any_instance(:authenticate, ->(candidate) {
+      authenticated = BCrypt::Password.new(password_digest).is_password?(candidate)
+      reset_result = reset.redeem("resetpassword456") if authenticated
+      authenticated ? self : false
+    }) do
+      patch editor_password_path, params: {
+        current_password: "password123",
+        new_password: "settingspassword456",
+        new_password_confirmation: "settingspassword456"
+      }
+    end
+
+    assert_equal :redeemed, reset_result
+    assert_response :unprocessable_entity
+    assert_select ".alert-message", /no longer valid/i
+    assert @editor.reload.authenticate("resetpassword456")
+    assert_not @editor.authenticate("settingspassword456")
+    assert_not EditorSession.exists?(settings_session.id)
+    assert reset.reload.used?
   end
 
   test "rejects incorrect current password" do

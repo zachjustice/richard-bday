@@ -53,8 +53,10 @@ class EditorPasswordResetTest < ActiveSupport::TestCase
   end
 
   test "redeem changes the password and retires sessions and other pending requests" do
-    other_reset = @editor.editor_password_resets.create!(token_digest: EditorPasswordReset.digest("other"))
     reset, _token = EditorPasswordReset.create_with_token(editor: @editor)
+    other_reset = @editor.editor_password_resets.create!(token_digest: EditorPasswordReset.digest("other"))
+    assert reset.valid_for_use?
+    assert other_reset.valid_for_use?
     assert @editor.editor_sessions.exists?
 
     assert_equal :redeemed, reset.redeem("newpassword456")
