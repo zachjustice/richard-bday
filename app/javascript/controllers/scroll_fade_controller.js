@@ -1,20 +1,71 @@
 import { Controller } from "@hotwired/stimulus"
 
+// Toggles edge attributes/fade targets based on the scroll position of the
+// scrollable element. Besides scroll events, the indicators are refreshed when
+// the container or its content resizes and when content is added or removed
+// (e.g. Turbo Stream broadcasts or frame loads), so they stay accurate without
+// the user having to scroll.
 export default class extends Controller {
   static targets = ["scrollable", "leftFade", "rightFade"]
 
   connect() {
     this.scrollEl = this.hasScrollableTarget ? this.scrollableTarget : this.element
+    this.update = this.update.bind(this)
+    this.scheduleUpdate = this.scheduleUpdate.bind(this)
+    this.handleMutations = this.handleMutations.bind(this)
+    this.frame = null
+
     this.update()
-    this.scrollHandler = this.update.bind(this)
-    this.scrollEl.addEventListener("scroll", this.scrollHandler, { passive: true })
+    this.scrollEl.addEventListener("scroll", this.update, { passive: true })
+    window.addEventListener("resize", this.scheduleUpdate)
+
+    if (typeof ResizeObserver !== "undefined") {
+      this.resizeObserver = new ResizeObserver(this.scheduleUpdate)
+      this.observeSizes()
+    }
+    if (typeof MutationObserver !== "undefined") {
+      this.mutationObserver = new MutationObserver(this.handleMutations)
+      this.mutationObserver.observe(this.scrollEl, { childList: true, subtree: true, characterData: true })
+    }
   }
 
   disconnect() {
-    if (this.scrollEl) this.scrollEl.removeEventListener("scroll", this.scrollHandler)
+    if (this.scrollEl) this.scrollEl.removeEventListener("scroll", this.update)
+    window.removeEventListener("resize", this.scheduleUpdate)
+    this.resizeObserver?.disconnect()
+    this.mutationObserver?.disconnect()
+    this.resizeObserver = null
+    this.mutationObserver = null
+    if (this.frame !== null) {
+      cancelAnimationFrame(this.frame)
+      this.frame = null
+    }
+  }
+
+  // Observe the scroll container and its direct children so content growth or
+  // shrinkage (which changes scrollHeight/scrollWidth) triggers a refresh.
+  observeSizes() {
+    if (!this.resizeObserver) return
+    this.resizeObserver.disconnect()
+    this.resizeObserver.observe(this.scrollEl)
+    for (const child of Array.from(this.scrollEl.children || [])) this.resizeObserver.observe(child)
+  }
+
+  handleMutations() {
+    this.observeSizes()
+    this.scheduleUpdate()
+  }
+
+  scheduleUpdate() {
+    if (this.frame !== null) return
+    this.frame = requestAnimationFrame(() => {
+      this.frame = null
+      this.update()
+    })
   }
 
   update() {
+    if (!this.scrollEl) return
     const { scrollTop, scrollHeight, clientHeight, scrollLeft, scrollWidth, clientWidth } = this.scrollEl
     const atTop = scrollTop <= 1
     const atBottom = scrollTop + clientHeight >= scrollHeight - 1
