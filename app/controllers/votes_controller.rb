@@ -1,6 +1,9 @@
 class VotesController < ApplicationController
   include GamePhaseNavigation
 
+  EMPTY_BALLOT_ERROR = "Rank at least one answer before submitting.".freeze
+  MISMATCHED_BALLOT_ERROR = "Your rankings didn't match the answers on screen. Please rank them again.".freeze
+
   def create
     if @current_user.audience?
       create_audience_votes
@@ -77,10 +80,11 @@ class VotesController < ApplicationController
   end
 
   def create_ranked_votes
-    rankings = params[:rankings] || {}
+    rankings = ranked_ballot_params
     game_prompt_id = params[:game_prompt_id].to_i
     expected_game_id = @current_room.current_game_id
     round_open = false
+    ballot_error = nil
 
     begin
       @current_room.with_lock do
@@ -90,15 +94,16 @@ class VotesController < ApplicationController
         existing_votes = Vote.where(user_id: @current_user.id, game_prompt_id: game_prompt_id, vote_type: "player")
         next if existing_votes.exists?
 
-        rankings.each do |rank, answer_id|
-          next if answer_id.blank?
+        ballot_error = ranked_ballot_error(rankings, game_prompt_id)
+        next if ballot_error
 
+        rankings.each do |rank, answer_id|
           Vote.create!(
             answer_id: answer_id,
             user_id: @current_user.id,
             game_id: @current_room.current_game_id,
             game_prompt_id: game_prompt_id,
-            rank: rank.to_i,
+            rank: rank,
             vote_type: "player"
           )
         end
@@ -109,10 +114,43 @@ class VotesController < ApplicationController
         return turbo_nav_or_redirect_to path_for_current_phase(@current_room, @current_user)
       end
 
+      if ballot_error
+        flash[:alert] = ballot_error
+        return turbo_nav_or_redirect_to game_prompt_voting_path(game_prompt_id)
+      end
+
       turbo_nav_or_redirect_to game_prompt_results_path(game_prompt_id)
     rescue ActiveRecord::RecordInvalid => e
       flash[:alert] = e.message
       turbo_nav_or_redirect_to game_prompt_voting_path(game_prompt_id)
     end
+  end
+
+  # Returns [[rank, answer_id], ...] for the filled ranks, sorted by rank.
+  # Malformed ranks are kept as nil so validation can reject the ballot.
+  def ranked_ballot_params
+    raw = params[:rankings]
+    raw = raw.to_unsafe_h if raw.respond_to?(:to_unsafe_h)
+    return [] unless raw.is_a?(Hash)
+
+    raw.filter_map do |rank, answer_id|
+      next if answer_id.blank?
+      rank = Integer(rank.to_s, exception: false)
+      answer_id = Integer(answer_id.to_s, exception: false)
+      [ rank, answer_id ]
+    end.sort_by { |rank, _| rank.to_i }
+  end
+
+  def ranked_ballot_error(rankings, game_prompt_id)
+    return EMPTY_BALLOT_ERROR if rankings.empty?
+
+    ranks = rankings.map(&:first)
+    answer_ids = rankings.map(&:last)
+    return MISMATCHED_BALLOT_ERROR if ranks.any? { |rank| rank.nil? || rank < 1 || rank > @current_room.max_ranks }
+    return MISMATCHED_BALLOT_ERROR if answer_ids.any?(&:nil?)
+    return MISMATCHED_BALLOT_ERROR if ranks.uniq.size != ranks.size || answer_ids.uniq.size != answer_ids.size
+
+    valid_count = Answer.where(id: answer_ids, game_id: @current_room.current_game_id, game_prompt_id: game_prompt_id).count
+    MISMATCHED_BALLOT_ERROR if valid_count != answer_ids.size
   end
 end

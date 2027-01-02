@@ -7,6 +7,8 @@
 <div data-controller="ranked-voting"
      data-ranked-voting-max-slots-value="<%= max_slots %>"
      data-ranked-voting-medals-value="<%= medals.to_json %>"
+     data-ranked-voting-answer-order-value="<%= @answers.map { |a| a.id.to_s }.to_json %>"
+     data-ballot-state="<%= max_slots.zero? ? "no-choices" : "empty" %>"
      class="<%= discord_authenticated? ? 'min-h-[calc(100dvh-var(--spacing-navbar))] flex flex-col items-center max-sm:items-start justify-center bg-page' : 'min-h-screen flex items-center max-sm:items-start justify-center bg-page' %>">
   <div class="card-primary animate-slide-up relative z-content <%= discord_authenticated? ? 'p-6 m-4' : 'p-10 m-10' %> max-sm:p-4 max-sm:mx-2 max-sm:my-4 max-w-2xl w-full flex flex-col min-h-[600px]">
     <%= render "shared/round_badge" if discord_authenticated? %>
@@ -15,10 +17,12 @@
       <h2 class="text-2xl max-sm:text-xl font-bold text-gray-900 leading-snug">
         <%= @game_prompt.prompt.description %>
       </h2>
+      <% unless max_slots.zero? %>
       <p class="text-ink/60 mt-2 text-sm" data-ranked-voting-target="hintText">Tap and drag the <b>⋮⋮</b> to rank your top <%= max_slots %></p>
       <p class="sr-only">
         Keyboard users: Press Enter or Space to select an answer, then use arrow keys to navigate to a rank slot and press Enter to place it. Press Escape to cancel selection. Press Delete or Backspace on a filled slot to remove an answer.
       </p>
+      <% end %>
     </div>
 
     <% if flash[:notice] %>
@@ -28,6 +32,11 @@
       <div class="alert-message mb-4" role="alert"><%= flash[:alert] %></div>
     <% end %>
 
+    <% if max_slots.zero? %>
+      <div class="notice-message text-center" role="status" data-testid="ranked-no-choices">
+        There are no other answers to rank this round. Hang tight while everyone else votes.
+      </div>
+    <% else %>
     <%= form_with url: "/vote", method: :post,
                   data: { ranked_voting_target: "form" },
                   class: "flex flex-col gap-4 flex-1" do |form| %>
@@ -69,10 +78,15 @@
         <% end %>
       </div>
 
+      <p class="text-center text-sm text-ink/60"
+         data-ranked-voting-target="status"
+         aria-live="polite">No answers ranked yet.</p>
+
       <%= form.submit "Submit Rankings",
                       class: "btn-primary mt-4",
                       data: { ranked_voting_target: "submit" },
                       disabled: true %>
+    <% end %>
     <% end %>
   </div>
 

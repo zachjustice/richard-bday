@@ -244,6 +244,61 @@ class VotesControllerTest < ActionDispatch::IntegrationTest
     assert_equal @answer.id, vote.answer_id
   end
 
+  test "ranked voting rejects an empty ballot with a distinct no-choice message" do
+    @room.update!(voting_style: "ranked_top_3")
+
+    assert_no_difference("Vote.count") do
+      post "/vote", params: { game_prompt_id: @game_prompt.id, rankings: { "1" => "", "2" => "", "3" => "" } }
+    end
+
+    assert_redirected_to game_prompt_voting_path(@game_prompt)
+    assert_equal VotesController::EMPTY_BALLOT_ERROR, flash[:alert]
+  end
+
+  test "ranked voting rejects a ballot with no rankings param" do
+    @room.update!(voting_style: "ranked_top_3")
+
+    assert_no_difference("Vote.count") do
+      post "/vote", params: { game_prompt_id: @game_prompt.id }
+    end
+
+    assert_redirected_to game_prompt_voting_path(@game_prompt)
+    assert_equal VotesController::EMPTY_BALLOT_ERROR, flash[:alert]
+  end
+
+  test "ranked voting rejects the same answer in two ranks" do
+    @room.update!(voting_style: "ranked_top_3")
+
+    assert_no_difference("Vote.count") do
+      post "/vote", params: { game_prompt_id: @game_prompt.id, rankings: { "1" => @answer.id.to_s, "2" => @answer.id.to_s } }
+    end
+
+    assert_redirected_to game_prompt_voting_path(@game_prompt)
+    assert_equal VotesController::MISMATCHED_BALLOT_ERROR, flash[:alert]
+  end
+
+  test "ranked voting rejects ranks outside the visible slots" do
+    @room.update!(voting_style: "ranked_top_3")
+
+    [ "0", "4", "first" ].each do |rank|
+      assert_no_difference("Vote.count") do
+        post "/vote", params: { game_prompt_id: @game_prompt.id, rankings: { rank => @answer.id.to_s } }
+      end
+      assert_equal VotesController::MISMATCHED_BALLOT_ERROR, flash[:alert], "rank #{rank.inspect}"
+    end
+  end
+
+  test "ranked voting rejects answers from another prompt" do
+    @room.update!(voting_style: "ranked_top_3")
+
+    assert_no_difference("Vote.count") do
+      post "/vote", params: { game_prompt_id: @game_prompt.id, rankings: { "1" => answers(:two).id.to_s } }
+    end
+
+    assert_redirected_to game_prompt_voting_path(@game_prompt)
+    assert_equal VotesController::MISMATCHED_BALLOT_ERROR, flash[:alert]
+  end
+
   test "ranked player votes are rejected after Results" do
     @room.update!(voting_style: "ranked_top_3", status: RoomStatus::Results)
 

@@ -1,33 +1,66 @@
 import { Controller } from "@hotwired/stimulus"
-import { findInsertionIndex } from "lib/ordered_insert"
-import { shouldEnableSubmit } from "lib/voting_state"
+import {
+  ballotFromValues,
+  ballotStatus,
+  placeAnswer,
+  removeAnswer,
+  slotIndexOf,
+  unrankedAnswers
+} from "lib/ranked_ballot"
 
+// Ranked voting UI. Keyboard, mouse drag and touch drag all edit one ballot
+// model (see lib/ranked_ballot). The DOM — slot cards, the unranked list, the
+// medals and the hidden rank inputs that get submitted — is always rendered
+// from that ballot, so the interaction modes can never disagree.
 export default class extends Controller {
-  static targets = ["slot", "answer", "answersContainer", "input", "submit", "form", "placeholder", "hintText"]
-  static values = { maxSlots: Number, medals: Array }
+  static targets = ["slot", "answer", "answersContainer", "input", "submit", "form", "placeholder", "hintText", "status"]
+  static values = { maxSlots: Number, medals: Array, answerOrder: Array }
 
   connect() {
-    this.isDragging = false
-    this.currentDraggingAnswer = null
-    this.touchStartPos = null
-    this.currentTouchTarget = null
-    this.originalNextSibling = null // Track original position for click-release
-    this.originalParent = null
-    this.touchClone = null // Visual clone for touch dragging
-    this.hasMoved = false // Track if user actually moved during touch
-    this.selectedAnswer = null // Keyboard selection state
+    // Nothing to rank: the view renders a distinct no-choice state without a
+    // form, so there is no ballot to manage.
+    if (!this.hasAnswersContainerTarget) {
+      this.element.dataset.ballotState = "no-choices"
+      return
+    }
 
-    // Store initial order of answers for restoring positions
-    this.initialAnswerOrder = this.answerTargets.map(a => a.dataset.answerId)
+    this.listeners = new AbortController()
+    this.draggingId = null
+    this.dragClone = null
+    this.touch = null
+    this.touchClone = null
+    this.selectedId = null
 
     // Angry-tap detection for hint shake
     this.tapTimestamps = []
     this.hintShown = false
 
+    this.answerOrder = this.hasAnswerOrderValue && this.answerOrderValue.length > 0
+      ? this.answerOrderValue.map(String)
+      : this.answerTargets.map(a => a.dataset.answerId)
+
+    // Rebuild the ballot from the hidden inputs so a reconnect (or a Turbo
+    // cache restore) keeps whatever ordering was already on screen.
+    this.ballot = ballotFromValues(
+      this.slotTargets.map(slot => this.inputFor(slot)?.value || ""),
+      this.slotTargets.length,
+      this.answerOrder
+    )
+
     this.setupDragHandlers()
     this.setupKeyboardHandlers()
-    this.updateSubmitState()
+    this.render()
     this.lockAnswersContainerHeight()
+  }
+
+  disconnect() {
+    if (!this.listeners) return
+    this.listeners.abort()
+    this.listeners = null
+    this.endTouch()
+    this.endDrag()
+    this.selectedId = null
+    this.render()
   }
 
   // Pin the answers list to its initial height so moving answers into rank
@@ -36,108 +69,388 @@ export default class extends Controller {
   // so it works whether the list started scrollable or shorter than the cap.
   lockAnswersContainerHeight() {
     const container = this.answersContainerTarget
+    if (container.style.height) return
     const initialHeight = container.offsetHeight
     if (initialHeight > 0) {
       container.style.height = `${initialHeight}px`
     }
   }
 
-  setupDragHandlers() {
-    // For each answer, implement drag
-    this.answerTargets.forEach(answer => {
-      // Make entire answer draggable
-      answer.setAttribute("draggable", "true")
+  // --- Ballot ------------------------------------------------------------
 
-      answer.addEventListener("dragstart", (e) => {
-        // Store original position for restoring on click-release
-        this.originalParent = answer.parentElement
-        this.originalNextSibling = answer.nextElementSibling
-
-        // Store the answer ID for drag/drop
-        e.dataTransfer.effectAllowed = "move"
-        e.dataTransfer.setData("text/plain", answer.dataset.answerId)
-        this.currentDraggingAnswer = answer
-        this.isDragging = true
-        answer.classList.add("dragging")
-
-        // Create a clone for the drag image with full opacity
-        const clone = answer.cloneNode(true)
-        clone.style.position = "fixed"
-        clone.style.top = "0"
-        clone.style.left = "-9999px"
-        clone.style.opacity = "1"
-        clone.style.transform = "none"
-        clone.style.pointerEvents = "none"
-        clone.style.zIndex = "-1"
-        clone.style.width = `${answer.offsetWidth}px`
-        clone.classList.remove("dragging")
-        this.applyCloneTruncation(clone)
-        document.body.appendChild(clone)
-
-        // Force browser to render the clone before using it as drag image
-        clone.offsetHeight
-
-        // Calculate offset so the handle is always under the cursor
-        const handle = answer.querySelector(".ranking-handle")
-        const answerRect = answer.getBoundingClientRect()
-        const handleRect = handle.getBoundingClientRect()
-
-        // Position cursor at the center of the handle
-        const offsetX = (handleRect.left - answerRect.left) + (handleRect.width / 2)
-        const offsetY = (handleRect.top - answerRect.top) + (handleRect.height / 2)
-
-        // Set the clone as the drag image
-        e.dataTransfer.setDragImage(clone, offsetX, offsetY)
-
-        // Store clone for cleanup
-        this.dragClone = clone
-      })
-
-      // Touch events for mobile
-      answer.addEventListener("touchstart", (e) => this.startTouch(e, answer), { passive: false })
-      answer.addEventListener("touchmove", (e) => this.onTouchMove(e), { passive: false })
-      answer.addEventListener("touchend", (e) => this.onTouchEnd(e))
-      answer.addEventListener("touchcancel", () => this.cancelTouch())
-
-      // Drag events
-      answer.addEventListener("dragend", (e) => this.onDragEnd(e, answer))
-    })
-
-    // Setup drop zones (slots)
-    this.slotTargets.forEach(slot => {
-      slot.addEventListener("dragover", (e) => this.onDragOver(e, slot))
-      slot.addEventListener("dragleave", (e) => this.onDragLeave(e, slot))
-      slot.addEventListener("drop", (e) => this.onDrop(e, slot))
-    })
-
-    // Allow dropping back to answers container
-    this.answersContainerTarget.addEventListener("dragover", (e) => this.onDragOver(e, null))
-    this.answersContainerTarget.addEventListener("drop", (e) => this.onDropToContainer(e))
-
-    // Track frustrated taps on answers and slots for hint shake
-    this.answersContainerTarget.addEventListener("click", () => this.trackTap())
-    this.slotTargets.forEach(slot => {
-      slot.addEventListener("click", () => this.trackTap())
-    })
+  commit(ballot, { animate = [] } = {}) {
+    this.ballot = ballot
+    this.render()
+    animate.forEach(id => this.pulse(this.answerFor(id)))
   }
 
+  place(answerId, slot) {
+    const slotIndex = this.slotTargets.indexOf(slot)
+    if (slotIndex === -1 || !this.answerFor(answerId)) return false
+    const occupant = this.ballot[slotIndex]
+    const animate = occupant && occupant !== String(answerId) ? [String(answerId), occupant] : []
+    this.commit(placeAnswer(this.ballot, answerId, slotIndex), { animate })
+    return true
+  }
+
+  unrank(answerId) {
+    if (slotIndexOf(this.ballot, answerId) === -1) return false
+    this.commit(removeAnswer(this.ballot, answerId))
+    return true
+  }
+
+  render() {
+    const focused = document.activeElement
+
+    this.slotTargets.forEach((slot, i) => {
+      const id = this.ballot[i]
+      const answer = id ? this.answerFor(id) : null
+      const filled = Boolean(answer)
+
+      slot.querySelectorAll(".ranking-answer").forEach(el => {
+        if (el !== answer) this.answersContainerTarget.appendChild(el)
+      })
+      if (answer && answer.parentElement !== slot) slot.appendChild(answer)
+
+      const medal = slot.querySelector(".ranking-medal")
+      const points = slot.querySelector(".ranking-points")
+      const placeholder = slot.querySelector(".ranking-placeholder")
+      if (medal) medal.style.display = filled ? "none" : ""
+      if (points) points.style.display = filled ? "none" : ""
+      if (placeholder) placeholder.style.display = filled ? "none" : "block"
+      slot.classList.toggle("ranking-slot-filled", filled)
+
+      const input = this.inputFor(slot)
+      if (input) input.value = filled ? id : ""
+    })
+
+    // Unranked answers go back to the list in their original order. Only move
+    // elements that are out of place so focus is not disturbed needlessly.
+    const container = this.answersContainerTarget
+    let cursor = container.firstElementChild
+    unrankedAnswers(this.ballot, this.answerOrder).forEach(id => {
+      const answer = this.answerFor(id)
+      if (!answer) return
+      while (cursor && !cursor.classList.contains("ranking-answer")) cursor = cursor.nextElementSibling
+      if (cursor === answer) {
+        cursor = cursor.nextElementSibling
+      } else {
+        container.insertBefore(answer, cursor)
+      }
+    })
+
+    this.answerTargets.forEach(answer => {
+      const index = slotIndexOf(this.ballot, answer.dataset.answerId)
+      this.setAnswerMedal(answer, index === -1 ? null : index + 1)
+      const selected = answer.dataset.answerId === this.selectedId
+      answer.classList.toggle("keyboard-selected", selected)
+      answer.setAttribute("aria-selected", selected ? "true" : "false")
+    })
+
+    if (focused && focused !== document.activeElement && this.element.contains(focused)) {
+      focused.focus({ preventScroll: true })
+    }
+
+    this.updateSubmitState()
+  }
+
+  updateSubmitState() {
+    const status = ballotStatus(this.ballot, this.answerOrder.length)
+    this.element.dataset.ballotState = status
+    if (this.hasSubmitTarget) this.submitTarget.disabled = status !== "complete"
+    if (this.hasStatusTarget) this.statusTarget.textContent = this.statusMessage(status)
+  }
+
+  statusMessage(status) {
+    const required = Math.min(this.ballot.length, this.answerOrder.length)
+    const filled = this.ballot.filter(Boolean).length
+    switch (status) {
+      case "no-choices": return "There are no other answers to rank this round."
+      case "empty": return "No answers ranked yet."
+      case "partial": return `${filled} of ${required} ranked.`
+      default: return `All ${required} ranks filled.`
+    }
+  }
+
+  // --- DOM helpers ---------------------------------------------------------
+
+  answerFor(id) {
+    if (id == null) return null
+    return this.answerTargets.find(a => a.dataset.answerId === String(id)) || null
+  }
+
+  inputFor(slot) {
+    return slot.querySelector("input[name^='rankings']")
+  }
+
+  setAnswerMedal(answer, rank) {
+    let medalEl = answer.querySelector(".answer-medal")
+    if (!rank) {
+      medalEl?.remove()
+      return
+    }
+    if (!medalEl) {
+      medalEl = document.createElement("span")
+      medalEl.className = "answer-medal"
+      answer.insertBefore(medalEl, answer.firstChild)
+    }
+    medalEl.textContent = this.medalsValue[rank - 1] || ""
+  }
+
+  pulse(answer) {
+    if (!answer) return
+    answer.classList.remove("swapping")
+    answer.classList.add("swapping")
+    setTimeout(() => answer.classList.remove("swapping"), 200)
+  }
+
+  slotContaining(element) {
+    const slot = element?.closest?.(".ranking-slot")
+    return slot && this.slotTargets.includes(slot) ? slot : null
+  }
+
+  // --- Mouse drag ----------------------------------------------------------
+
+  setupDragHandlers() {
+    const signal = this.listeners.signal
+
+    this.answerTargets.forEach(answer => {
+      answer.setAttribute("draggable", "true")
+      answer.addEventListener("dragstart", (e) => this.onDragStart(e, answer), { signal })
+      answer.addEventListener("dragend", () => this.onDragEnd(), { signal })
+
+      answer.addEventListener("touchstart", (e) => this.startTouch(e, answer), { passive: false, signal })
+      answer.addEventListener("touchmove", (e) => this.onTouchMove(e), { passive: false, signal })
+      answer.addEventListener("touchend", (e) => this.onTouchEnd(e), { signal })
+      answer.addEventListener("touchcancel", () => this.cancelTouch(), { signal })
+    })
+
+    this.slotTargets.forEach(slot => {
+      slot.addEventListener("dragover", (e) => this.onDragOver(e, slot), { signal })
+      slot.addEventListener("dragleave", () => slot.classList.remove("drag-over"), { signal })
+      slot.addEventListener("drop", (e) => this.onDrop(e, slot), { signal })
+      slot.addEventListener("click", () => this.trackTap(), { signal })
+    })
+
+    this.answersContainerTarget.addEventListener("dragover", (e) => this.onDragOver(e, null), { signal })
+    this.answersContainerTarget.addEventListener("drop", (e) => this.onDropToContainer(e), { signal })
+    this.answersContainerTarget.addEventListener("click", () => this.trackTap(), { signal })
+
+    if (this.hasFormTarget) {
+      this.formTarget.addEventListener("submit", (e) => this.onSubmit(e), { signal })
+    }
+  }
+
+  onDragStart(event, answer) {
+    // Switching from keyboard to mouse drops any pending keyboard selection.
+    this.clearKeyboardSelection()
+    this.draggingId = answer.dataset.answerId
+
+    event.dataTransfer.effectAllowed = "move"
+    event.dataTransfer.setData("text/plain", answer.dataset.answerId)
+    answer.classList.add("dragging")
+
+    const clone = answer.cloneNode(true)
+    clone.style.position = "fixed"
+    clone.style.top = "0"
+    clone.style.left = "-9999px"
+    clone.style.opacity = "1"
+    clone.style.transform = "none"
+    clone.style.pointerEvents = "none"
+    clone.style.zIndex = "-1"
+    clone.style.width = `${answer.offsetWidth}px`
+    clone.classList.remove("dragging", "keyboard-selected")
+    this.applyCloneTruncation(clone)
+    document.body.appendChild(clone)
+    clone.offsetHeight // Force layout before using it as the drag image
+
+    const handle = answer.querySelector(".ranking-handle")
+    if (handle) {
+      const answerRect = answer.getBoundingClientRect()
+      const handleRect = handle.getBoundingClientRect()
+      const offsetX = (handleRect.left - answerRect.left) + (handleRect.width / 2)
+      const offsetY = (handleRect.top - answerRect.top) + (handleRect.height / 2)
+      event.dataTransfer.setDragImage(clone, offsetX, offsetY)
+    }
+    this.dragClone = clone
+  }
+
+  draggedId(event) {
+    return event.dataTransfer?.getData("text/plain") || this.draggingId
+  }
+
+  onDragOver(event, slot) {
+    event.preventDefault()
+    if (slot) slot.classList.add("drag-over")
+  }
+
+  onDrop(event, slot) {
+    event.preventDefault()
+    event.stopPropagation()
+    slot.classList.remove("drag-over")
+    this.place(this.draggedId(event), slot)
+  }
+
+  onDropToContainer(event) {
+    event.preventDefault()
+    this.unrank(this.draggedId(event))
+  }
+
+  onDragEnd() {
+    // Cancelled drags (Escape, dropped outside) leave the ballot untouched;
+    // re-render anyway so the DOM always reflects it.
+    this.endDrag()
+    this.render()
+  }
+
+  endDrag() {
+    this.draggingId = null
+    this.slotTargets.forEach(s => s.classList.remove("drag-over"))
+    this.answerTargets.forEach(a => a.classList.remove("dragging"))
+    if (this.dragClone) {
+      this.dragClone.remove()
+      this.dragClone = null
+    }
+  }
+
+  // --- Touch drag ----------------------------------------------------------
+
+  startTouch(event, answer) {
+    // Only initiate drag if touch started on the drag handle
+    if (!event.target.closest(".ranking-handle")) return
+
+    event.preventDefault()
+    this.clearKeyboardSelection()
+    this.endTouch()
+
+    this.touch = {
+      id: answer.dataset.answerId,
+      startX: event.touches[0].clientX,
+      startY: event.touches[0].clientY,
+      moved: false,
+      target: null
+    }
+
+    document.body.style.overflow = "hidden"
+    document.body.style.touchAction = "none"
+    answer.classList.add("dragging")
+    this.createTouchClone(answer)
+
+    if (navigator.vibrate) navigator.vibrate(50)
+  }
+
+  createTouchClone(answer) {
+    const clone = answer.cloneNode(true)
+    clone.classList.remove("dragging", "keyboard-selected")
+    clone.classList.add("touch-dragging")
+    clone.style.position = "fixed"
+    clone.style.zIndex = "9999"
+    clone.style.pointerEvents = "none"
+    clone.style.width = `${answer.offsetWidth}px`
+    clone.style.opacity = "0.9"
+    clone.style.transform = "rotate(2deg) scale(1.02)"
+    clone.style.boxShadow = "0 8px 24px rgba(0,0,0,0.3)"
+    this.applyCloneTruncation(clone)
+
+    const rect = answer.getBoundingClientRect()
+    clone.style.left = `${rect.left}px`
+    clone.style.top = `${rect.top}px`
+
+    document.body.appendChild(clone)
+    this.touchClone = clone
+  }
+
+  applyCloneTruncation(clone) {
+    const answerText = clone.querySelector(".answer-text")
+    if (answerText) {
+      answerText.style.overflow = "hidden"
+      answerText.style.textOverflow = "ellipsis"
+      answerText.style.whiteSpace = "nowrap"
+      answerText.style.display = "block"
+    }
+  }
+
+  onTouchMove(event) {
+    if (!this.touch) return
+    event.preventDefault()
+
+    const point = event.touches[0]
+    if (!this.touch.moved) {
+      const dx = point.clientX - this.touch.startX
+      const dy = point.clientY - this.touch.startY
+      if (Math.abs(dx) > 5 || Math.abs(dy) > 5) this.touch.moved = true
+    }
+
+    if (this.touchClone) {
+      this.touchClone.style.left = `${point.clientX - this.touchClone.offsetWidth / 2}px`
+      this.touchClone.style.top = `${point.clientY - this.touchClone.offsetHeight / 2}px`
+      this.touchClone.style.display = "none"
+    }
+    const element = document.elementFromPoint(point.clientX, point.clientY)
+    if (this.touchClone) this.touchClone.style.display = ""
+
+    this.slotTargets.forEach(s => s.classList.remove("drag-over"))
+    const slot = this.slotContaining(element)
+    if (slot) {
+      slot.classList.add("drag-over")
+      this.touch.target = slot
+    } else if (element?.closest(".ranking-answers-scrollable")) {
+      this.touch.target = this.answersContainerTarget
+    } else {
+      this.touch.target = null
+    }
+  }
+
+  onTouchEnd(event) {
+    const touch = this.touch
+    if (!touch) return
+    event.preventDefault()
+    this.endTouch()
+
+    if (!touch.moved) {
+      this.render()
+    } else if (touch.target && this.slotTargets.includes(touch.target)) {
+      this.place(touch.id, touch.target)
+    } else if (touch.target === this.answersContainerTarget) {
+      this.unrank(touch.id) || this.render()
+    } else {
+      this.render()
+    }
+  }
+
+  cancelTouch() {
+    this.endTouch()
+    this.render()
+  }
+
+  endTouch() {
+    this.touch = null
+    document.body.style.overflow = ""
+    document.body.style.touchAction = ""
+    if (this.touchClone) {
+      this.touchClone.remove()
+      this.touchClone = null
+    }
+    this.slotTargets.forEach(s => s.classList.remove("drag-over"))
+    this.answerTargets.forEach(a => a.classList.remove("dragging"))
+  }
+
+  // --- Keyboard ------------------------------------------------------------
+
   setupKeyboardHandlers() {
-    // Make answers focusable and add ARIA attributes
+    const signal = this.listeners.signal
+
     this.answerTargets.forEach(answer => {
       answer.setAttribute("tabindex", "0")
       answer.setAttribute("role", "option")
-      answer.setAttribute("aria-selected", "false")
-
-      answer.addEventListener("keydown", (e) => this.handleAnswerKeydown(e, answer))
+      answer.addEventListener("keydown", (e) => this.handleAnswerKeydown(e, answer), { signal })
     })
 
-    // Make slots focusable for keyboard navigation
     this.slotTargets.forEach(slot => {
       slot.setAttribute("tabindex", "0")
       slot.setAttribute("role", "listbox")
       slot.setAttribute("aria-label", `Rank ${slot.dataset.rank} slot`)
-
-      slot.addEventListener("keydown", (e) => this.handleSlotKeydown(e, slot))
+      slot.addEventListener("keydown", (e) => this.handleSlotKeydown(e, slot), { signal })
     })
   }
 
@@ -146,19 +459,29 @@ export default class extends Controller {
       case "Enter":
       case " ":
         event.preventDefault()
-        this.toggleAnswerSelection(answer)
+        event.stopPropagation()
+        if (this.selectedId && this.selectedId !== answer.dataset.answerId && this.slotContaining(answer)) {
+          // Enter on a ranked card while holding another answer targets that
+          // card's slot, exactly like dropping onto it.
+          this.placeSelectedAnswerInSlot(this.slotContaining(answer))
+        } else {
+          this.toggleAnswerSelection(answer)
+        }
         break
       case "ArrowUp":
         event.preventDefault()
+        event.stopPropagation()
         this.moveFocusToPreviousAnswer(answer)
         break
       case "ArrowDown":
         event.preventDefault()
+        event.stopPropagation()
         this.moveFocusToNextAnswer(answer)
         break
       case "Escape":
         event.preventDefault()
-        this.clearKeyboardSelection()
+        event.stopPropagation()
+        this.cancelKeyboardSelection()
         break
     }
   }
@@ -168,14 +491,11 @@ export default class extends Controller {
       case "Enter":
       case " ":
         event.preventDefault()
-        if (this.selectedAnswer) {
+        if (this.selectedId) {
           this.placeSelectedAnswerInSlot(slot)
         } else {
-          // If slot has an answer, select it for moving
           const existingAnswer = slot.querySelector(".ranking-answer")
-          if (existingAnswer) {
-            this.toggleAnswerSelection(existingAnswer)
-          }
+          if (existingAnswer) this.toggleAnswerSelection(existingAnswer)
         }
         break
       case "ArrowUp":
@@ -188,7 +508,7 @@ export default class extends Controller {
         break
       case "Escape":
         event.preventDefault()
-        this.clearKeyboardSelection()
+        this.cancelKeyboardSelection()
         break
       case "Backspace":
       case "Delete":
@@ -199,63 +519,50 @@ export default class extends Controller {
   }
 
   toggleAnswerSelection(answer) {
-    if (this.selectedAnswer === answer) {
+    const id = answer.dataset.answerId
+    if (this.selectedId === id) {
       this.clearKeyboardSelection()
       this.announceToScreenReader("Selection cleared")
-    } else {
-      this.clearKeyboardSelection()
-      this.selectedAnswer = answer
-      answer.setAttribute("aria-selected", "true")
-      answer.classList.add("keyboard-selected")
-
-      const answerText = answer.querySelector(".answer-text")?.textContent || "Answer"
-      const isInSlot = answer.closest(".ranking-slot")
-      const instruction = isInSlot
-        ? "Press arrow keys to navigate to a different slot, or Escape to cancel"
-        : "Press arrow keys to navigate to a rank slot, then Enter to place"
-      this.announceToScreenReader(`${answerText} selected. ${instruction}`)
+      return
     }
+
+    this.selectedId = id
+    this.render()
+
+    const answerText = answer.querySelector(".answer-text")?.textContent || "Answer"
+    const instruction = this.slotContaining(answer)
+      ? "Press arrow keys to navigate to a different slot, or Escape to cancel"
+      : "Press arrow keys to navigate to a rank slot, then Enter to place"
+    this.announceToScreenReader(`${answerText} selected. ${instruction}`)
+  }
+
+  cancelKeyboardSelection() {
+    if (!this.selectedId) return
+    this.clearKeyboardSelection()
+    this.announceToScreenReader("Selection cleared")
   }
 
   clearKeyboardSelection() {
-    if (this.selectedAnswer) {
-      this.selectedAnswer.setAttribute("aria-selected", "false")
-      this.selectedAnswer.classList.remove("keyboard-selected")
-      this.selectedAnswer = null
-    }
+    if (!this.selectedId) return
+    this.selectedId = null
+    this.render()
   }
 
   placeSelectedAnswerInSlot(slot) {
-    if (!this.selectedAnswer) return
-
-    const answer = this.selectedAnswer
-    const existingAnswer = slot.querySelector(".ranking-answer")
-
-    if (existingAnswer && existingAnswer !== answer) {
-      this.swapAnswers(answer, existingAnswer, slot)
-    } else if (existingAnswer !== answer) {
-      this.performDrop(answer, slot)
-    }
-
-    const rank = slot.dataset.rank
-    this.announceToScreenReader(`Answer placed in rank ${rank}`)
-
-    this.clearKeyboardSelection()
-    this.updateSubmitState()
-
-    // Keep focus on slot for continued navigation
+    const id = this.selectedId
+    if (!id) return
+    this.selectedId = null
+    this.place(id, slot) || this.render()
+    this.announceToScreenReader(`Answer placed in rank ${slot.dataset.rank}`)
     slot.focus()
   }
 
   removeAnswerFromSlot(slot) {
     const answer = slot.querySelector(".ranking-answer")
     if (!answer) return
-
-    this.removeFromCurrentSlot(answer)
-    this.restoreToInitialOrder(answer)
-    this.removeAnswerMedal(answer)
-    this.updateSubmitState()
-
+    if (this.selectedId === answer.dataset.answerId) this.selectedId = null
+    this.unrank(answer.dataset.answerId)
+    slot.focus()
     this.announceToScreenReader(`Answer removed from rank ${slot.dataset.rank}`)
   }
 
@@ -278,11 +585,8 @@ export default class extends Controller {
     if (currentIndex > 0) {
       this.slotTargets[currentIndex - 1].focus()
     } else {
-      // Wrap to answers container
       const answers = this.getAllFocusableAnswers()
-      if (answers.length > 0) {
-        answers[answers.length - 1].focus()
-      }
+      if (answers.length > 0) answers[answers.length - 1].focus()
     }
   }
 
@@ -291,16 +595,12 @@ export default class extends Controller {
     if (currentIndex < this.slotTargets.length - 1) {
       this.slotTargets[currentIndex + 1].focus()
     } else {
-      // Wrap to first answer
       const answers = this.getAllFocusableAnswers()
-      if (answers.length > 0) {
-        answers[0].focus()
-      }
+      if (answers.length > 0) answers[0].focus()
     }
   }
 
   getAllFocusableAnswers() {
-    // Get answers in both the container and slots
     return Array.from(this.element.querySelectorAll(".ranking-answer"))
   }
 
@@ -315,20 +615,33 @@ export default class extends Controller {
       announcer.className = "sr-only"
       document.body.appendChild(announcer)
     }
-    // Clear and set to trigger announcement
     announcer.textContent = ""
     setTimeout(() => {
       announcer.textContent = message
     }, 50)
   }
 
+  // --- Submit --------------------------------------------------------------
+
+  onSubmit(event) {
+    // Re-render right before submitting so the hidden rank inputs are exactly
+    // the cards on screen, and refuse to submit anything but a full ballot.
+    this.endDrag()
+    this.endTouch()
+    this.selectedId = null
+    this.render()
+    if (ballotStatus(this.ballot, this.answerOrder.length) !== "complete") {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }
+  }
+
   trackTap() {
     if (this.hintShown) return
-    if (this.inputTargets.some(i => i.value !== "")) return
+    if (this.ballot.some(Boolean)) return
 
     const now = Date.now()
     this.tapTimestamps.push(now)
-    // Keep only taps within the last 2 seconds
     this.tapTimestamps = this.tapTimestamps.filter(t => now - t < 2000)
 
     if (this.tapTimestamps.length >= 5) {
@@ -341,415 +654,5 @@ export default class extends Controller {
         }, { once: true })
       }
     }
-  }
-
-  startTouch(event, answer) {
-    // Only initiate drag if touch started on the drag handle
-    if (!event.target.closest(".ranking-handle")) {
-      this.isDragging = false
-      return
-    }
-
-    event.preventDefault()
-    this.currentDraggingAnswer = answer
-    this.isDragging = true
-    this.hasMoved = false
-
-    // Prevent page scrolling during drag
-    document.body.style.overflow = "hidden"
-    document.body.style.touchAction = "none"
-
-    // Store original position
-    this.originalParent = answer.parentElement
-    this.originalNextSibling = answer.nextElementSibling
-
-    // Store touch position for mobile
-    this.touchStartPos = {
-      x: event.touches[0].clientX,
-      y: event.touches[0].clientY
-    }
-
-    // Visual feedback on original
-    answer.classList.add("dragging")
-
-    // Create visual clone that follows finger
-    this.createTouchClone(answer)
-
-    // Haptic feedback on mobile if available
-    if (navigator.vibrate) {
-      navigator.vibrate(50)
-    }
-  }
-
-  createTouchClone(answer) {
-    const clone = answer.cloneNode(true)
-    clone.classList.remove("dragging")
-    clone.classList.add("touch-dragging")
-    clone.style.position = "fixed"
-    clone.style.zIndex = "9999"
-    clone.style.pointerEvents = "none"
-    clone.style.width = `${answer.offsetWidth}px`
-    clone.style.opacity = "0.9"
-    clone.style.transform = "rotate(2deg) scale(1.02)"
-    clone.style.boxShadow = "0 8px 24px rgba(0,0,0,0.3)"
-    this.applyCloneTruncation(clone)
-
-    // Position clone at the original element's position
-    const rect = answer.getBoundingClientRect()
-    clone.style.left = `${rect.left}px`
-    clone.style.top = `${rect.top}px`
-
-    document.body.appendChild(clone)
-    this.touchClone = clone
-  }
-
-  applyCloneTruncation(clone) {
-    const answerText = clone.querySelector(".answer-text")
-    if (answerText) {
-      answerText.style.overflow = "hidden"
-      answerText.style.textOverflow = "ellipsis"
-      answerText.style.whiteSpace = "nowrap"
-      answerText.style.display = "block"
-    }
-  }
-
-  cancelTouch() {
-    this.isDragging = false
-    this.currentDraggingAnswer = null
-    this.touchStartPos = null
-    this.currentTouchTarget = null
-    this.hasMoved = false
-    this.originalParent = null
-    this.originalNextSibling = null
-
-    // Restore page scrolling
-    document.body.style.overflow = ""
-    document.body.style.touchAction = ""
-
-    // Cleanup touch clone
-    if (this.touchClone) {
-      this.touchClone.remove()
-      this.touchClone = null
-    }
-
-    // Reset any visual feedback
-    this.answerTargets.forEach(answer => {
-      answer.classList.remove("dragging")
-    })
-  }
-
-  onDragEnd(event, answer) {
-    this.isDragging = false
-    answer.classList.remove("dragging")
-    this.slotTargets.forEach(s => s.classList.remove("drag-over"))
-    this.currentDraggingAnswer = null
-
-    // Cleanup drag clone
-    if (this.dragClone) {
-      this.dragClone.remove()
-      this.dragClone = null
-    }
-  }
-
-  onDragOver(event, slot) {
-    event.preventDefault()
-    if (slot) slot.classList.add("drag-over")
-  }
-
-  onDragLeave(event, slot) {
-    if (slot) slot.classList.remove("drag-over")
-  }
-
-  onDrop(event, slot) {
-    event.preventDefault()
-    slot.classList.remove("drag-over")
-
-    const answerId = event.dataTransfer.getData("text/plain")
-
-    // Find the answer element
-    const answer = this.answerTargets.find(a => a.dataset.answerId === answerId)
-    if (!answer) return
-
-    // Check if slot already has an answer - if so, swap them
-    const existingAnswer = slot.querySelector(".ranking-answer")
-    if (existingAnswer && existingAnswer !== answer) {
-      this.swapAnswers(answer, existingAnswer, slot)
-    } else {
-      this.performDrop(answer, slot)
-    }
-
-    this.updateSubmitState()
-  }
-
-  onDropToContainer(event) {
-    event.preventDefault()
-
-    const answerId = event.dataTransfer.getData("text/plain")
-    const answer = this.answerTargets.find(a => a.dataset.answerId === answerId)
-    if (!answer) return
-
-    // Check if answer was in a slot (actual unranking action)
-    const wasInSlot = answer.closest(".ranking-slot")
-
-    if (wasInSlot) {
-      // Moving from slot back to container - restore to original order
-      this.removeFromCurrentSlot(answer)
-      this.restoreToInitialOrder(answer)
-      this.removeAnswerMedal(answer)
-    } else {
-      // Was already in container - restore to original position
-      this.restoreToOriginalPosition(answer)
-    }
-
-    this.updateSubmitState()
-  }
-
-  restoreToOriginalPosition(answer) {
-    if (this.originalParent === this.answersContainerTarget) {
-      if (this.originalNextSibling) {
-        this.originalParent.insertBefore(answer, this.originalNextSibling)
-      } else {
-        this.originalParent.appendChild(answer)
-      }
-    }
-  }
-
-  // Restore answer to its original position based on initial order
-  restoreToInitialOrder(answer) {
-    const containerAnswers = Array.from(
-      this.answersContainerTarget.querySelectorAll(".ranking-answer")
-    )
-    const existingIds = containerAnswers.map(a => a.dataset.answerId)
-    const insertAt = findInsertionIndex(answer.dataset.answerId, existingIds, this.initialAnswerOrder)
-
-    if (insertAt < containerAnswers.length) {
-      this.answersContainerTarget.insertBefore(answer, containerAnswers[insertAt])
-    } else {
-      this.answersContainerTarget.appendChild(answer)
-    }
-  }
-
-  removeFromCurrentSlot(answer) {
-    const currentSlot = answer.closest(".ranking-slot")
-    if (currentSlot) {
-      this.clearSlotInput(currentSlot)
-
-      // Restore ranking slot decorations
-      const medal = currentSlot.querySelector(".ranking-medal")
-      const points = currentSlot.querySelector(".ranking-points")
-      const placeholder = currentSlot.querySelector(".ranking-placeholder")
-      if (medal) medal.style.display = ""
-      if (points) points.style.display = ""
-      if (placeholder) placeholder.style.display = "block"
-
-      // Restore border styling
-      currentSlot.classList.remove("ranking-slot-filled")
-    }
-  }
-
-  clearSlotInput(slot) {
-    const input = slot.querySelector("input[name^='rankings']")
-    if (input) input.value = ""
-  }
-
-  updateAnswerMedal(answer, rank) {
-    let medalEl = answer.querySelector(".answer-medal")
-
-    if (rank) {
-      if (!medalEl) {
-        medalEl = document.createElement("span")
-        medalEl.className = "answer-medal"
-        answer.insertBefore(medalEl, answer.firstChild)
-      }
-      medalEl.textContent = this.medalsValue[parseInt(rank) - 1]
-    }
-  }
-
-  removeAnswerMedal(answer) {
-    const medalEl = answer.querySelector(".answer-medal")
-    if (medalEl) {
-      medalEl.remove()
-    }
-  }
-
-  onTouchMove(event) {
-    if (!this.isDragging || !this.currentDraggingAnswer) return
-
-    event.preventDefault()
-
-    const touch = event.touches[0]
-
-    // Track if user has moved enough to distinguish tap vs drag
-    if (!this.hasMoved && this.touchStartPos) {
-      const dx = touch.clientX - this.touchStartPos.x
-      const dy = touch.clientY - this.touchStartPos.y
-      if (Math.abs(dx) > 5 || Math.abs(dy) > 5) {
-        this.hasMoved = true
-      }
-    }
-
-    // Move the touch clone to follow finger
-    if (this.touchClone) {
-      const cloneWidth = this.touchClone.offsetWidth
-      const cloneHeight = this.touchClone.offsetHeight
-      this.touchClone.style.left = `${touch.clientX - cloneWidth / 2}px`
-      this.touchClone.style.top = `${touch.clientY - cloneHeight / 2}px`
-    }
-
-    // Hide the clone temporarily to detect element underneath
-    if (this.touchClone) this.touchClone.style.display = "none"
-    const element = document.elementFromPoint(touch.clientX, touch.clientY)
-    if (this.touchClone) this.touchClone.style.display = ""
-
-    // Remove drag-over from all slots
-    this.slotTargets.forEach(s => s.classList.remove("drag-over"))
-
-    // Find if we're over a slot
-    const slot = element?.closest(".ranking-slot")
-    if (slot && this.slotTargets.includes(slot)) {
-      slot.classList.add("drag-over")
-      this.currentTouchTarget = slot
-    } else if (element?.closest(".ranking-answers-scrollable")) {
-      this.currentTouchTarget = this.answersContainerTarget
-    } else {
-      this.currentTouchTarget = null
-    }
-  }
-
-  onTouchEnd(event) {
-    if (!this.isDragging || !this.currentDraggingAnswer) {
-      this.cancelTouch()
-      return
-    }
-
-    event.preventDefault()
-
-    const answer = this.currentDraggingAnswer
-
-    // If user didn't actually move, restore to original position
-    if (!this.hasMoved) {
-      this.restoreToOriginalPosition(answer)
-      this.cleanupTouch(answer)
-      return
-    }
-
-    // If dropped on a slot
-    if (this.currentTouchTarget && this.slotTargets.includes(this.currentTouchTarget)) {
-      const slot = this.currentTouchTarget
-
-      // Check if slot already has an answer - if so, swap them
-      const existingAnswer = slot.querySelector(".ranking-answer")
-      if (existingAnswer && existingAnswer !== answer) {
-        this.swapAnswers(answer, existingAnswer, slot)
-      } else {
-        this.performDrop(answer, slot)
-      }
-    }
-    // If dropped back on answers container
-    else if (this.currentTouchTarget === this.answersContainerTarget) {
-      const wasInSlot = answer.closest(".ranking-slot")
-      if (wasInSlot) {
-        this.removeFromCurrentSlot(answer)
-        this.restoreToInitialOrder(answer)
-        this.removeAnswerMedal(answer)
-      } else {
-        this.restoreToOriginalPosition(answer)
-      }
-    }
-    // Dropped nowhere - restore to original position
-    else {
-      this.restoreToOriginalPosition(answer)
-    }
-
-    this.cleanupTouch(answer)
-  }
-
-  cleanupTouch(answer) {
-    // Cleanup touch clone
-    if (this.touchClone) {
-      this.touchClone.remove()
-      this.touchClone = null
-    }
-
-    // Cleanup
-    this.slotTargets.forEach(s => s.classList.remove("drag-over"))
-    answer.classList.remove("dragging")
-    this.cancelTouch()
-    this.updateSubmitState()
-  }
-
-  swapAnswers(draggedAnswer, targetAnswer, targetSlot) {
-    // Get the source slot (where dragged answer came from)
-    const sourceSlot = draggedAnswer.closest(".ranking-slot")
-
-    // Add swap animation class
-    draggedAnswer.classList.add("swapping")
-    targetAnswer.classList.add("swapping")
-
-    // Wait for animation to complete
-    setTimeout(() => {
-      // If dragged answer came from a slot, swap positions
-      if (sourceSlot) {
-        // Move target answer to source slot
-        this.placeAnswerInSlot(targetAnswer, sourceSlot)
-      } else {
-        // Dragged answer came from container, send target answer back to container
-        this.removeFromCurrentSlot(targetAnswer)
-        this.restoreToInitialOrder(targetAnswer)
-        this.removeAnswerMedal(targetAnswer)
-      }
-
-      // Move dragged answer to target slot
-      this.placeAnswerInSlot(draggedAnswer, targetSlot)
-
-      // Remove animation classes
-      draggedAnswer.classList.remove("swapping")
-      targetAnswer.classList.remove("swapping")
-    }, 150)
-  }
-
-  placeAnswerInSlot(answer, slot) {
-    // Hide all ranking slot decorations
-    const medal = slot.querySelector(".ranking-medal")
-    const points = slot.querySelector(".ranking-points")
-    const placeholder = slot.querySelector(".ranking-placeholder")
-    if (medal) medal.style.display = "none"
-    if (points) points.style.display = "none"
-    if (placeholder) placeholder.style.display = "none"
-
-    // Remove border styling
-    slot.classList.add("ranking-slot-filled")
-
-    // Place answer in slot
-    slot.appendChild(answer)
-
-    // Update hidden input
-    const input = slot.querySelector("input[name^='rankings']")
-    if (input) input.value = answer.dataset.answerId
-
-    // Add medal to answer
-    const rank = slot.dataset.rank
-    this.updateAnswerMedal(answer, rank)
-  }
-
-  performDrop(answer, slot) {
-    // Remove from current location
-    this.removeFromCurrentSlot(answer)
-
-    // If slot already has an answer, move it back to original position
-    const existingAnswer = slot.querySelector(".ranking-answer")
-    if (existingAnswer) {
-      this.restoreToInitialOrder(existingAnswer)
-      this.clearSlotInput(slot)
-      this.removeAnswerMedal(existingAnswer)
-    }
-
-    // Place answer in slot using shared method
-    this.placeAnswerInSlot(answer, slot)
-  }
-
-  updateSubmitState() {
-    const filledSlots = this.inputTargets.filter(i => i.value !== "").length
-    this.submitTarget.disabled = !shouldEnableSubmit(filledSlots, this.maxSlotsValue, this.answerTargets.length)
   }
 }
