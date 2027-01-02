@@ -1,6 +1,12 @@
 import { Controller } from "@hotwired/stimulus"
-import { formatCountdown, timerPhase } from "lib/timer_phase"
+import { countdownProgress, formatCountdown, timerPhase } from "lib/timer_phase"
 
+// Circular countdown to a fixed deadline. The deadline is stored on the
+// element the first time the countdown starts, so reconnecting (a Turbo cache
+// restore or the element moving in the DOM) resumes from the same deadline
+// instead of restarting, and a tab that slept catches up on its next frame.
+// Phase and urgency state also live on the element so each countdown
+// announces them once.
 export default class extends Controller {
   static targets = ["display", "circle"]
   static values = {
@@ -11,15 +17,23 @@ export default class extends Controller {
   }
 
   connect() {
-    this.timeRemaining = Math.round(this.durationValue)
-    this.startTime = null
-    this.currentPhase = null
-    this.urgencyTriggered = false
-    this.updateDisplay()
+    this.duration = Math.max(0, Number(this.durationValue) || 0)
+    const deadline = this.storedDeadline()
+    this.timeRemaining = deadline === null ? this.duration : this.remainingUntil(deadline)
+    this.currentPhase = this.element.getAttribute("data-phase")
+    this.urgencyTriggered = this.element.dataset.urgency === "active"
+    if (this.urgencyTriggered) this.element.style.setProperty("--urgency-scale", this.urgencyScaleValue)
+
     this.setupCircle()
     this.createAnnouncer()
+    this.render()
 
-    if (this.autoStartValue) {
+    this.onVisibilityChange = () => {
+      if (document.visibilityState === "visible" && this.animationFrame) this.tick()
+    }
+    document.addEventListener?.("visibilitychange", this.onVisibilityChange)
+
+    if (this.autoStartValue || deadline !== null) {
       this.start()
     }
   }
@@ -35,13 +49,18 @@ export default class extends Controller {
 
   disconnect() {
     this.stop()
+    clearTimeout(this.announceTimeout)
+    document.removeEventListener?.("visibilitychange", this.onVisibilityChange)
     this.announcer?.remove()
+    this.announcer = null
   }
 
   start() {
     if (this.animationFrame) return // Already running
-    
-    this.startTime = Date.now()
+
+    if (this.storedDeadline() === null) {
+      this.element.dataset.countdownTimerDeadline = String(Date.now() + this.duration * 1000)
+    }
     this.animate()
   }
 
@@ -53,26 +72,40 @@ export default class extends Controller {
   }
 
   animate() {
-    const elapsed = (Date.now() - this.startTime) / 1000
-    this.timeRemaining = Math.max(0, this.durationValue - elapsed)
-    
+    this.animationFrame = null
+    this.tick()
+
+    if (this.timeRemaining > 0) {
+      this.animationFrame = requestAnimationFrame(() => this.animate())
+    }
+  }
+
+  tick() {
+    const deadline = this.storedDeadline()
+    if (deadline !== null) this.timeRemaining = this.remainingUntil(deadline)
+    this.render()
+  }
+
+  render() {
     this.updateDisplay()
     this.updateCircle()
     this.updateColor()
     this.checkUrgency()
+  }
 
-    if (this.timeRemaining > 0) {
-      this.animationFrame = requestAnimationFrame(() => this.animate())
-    } else {
-      this.stop()
-    }
+  storedDeadline() {
+    const deadline = Number(this.element.dataset.countdownTimerDeadline)
+    return this.element.dataset.countdownTimerDeadline && Number.isFinite(deadline) ? deadline : null
+  }
+
+  remainingUntil(deadline) {
+    return Math.min(this.duration, Math.max(0, (deadline - Date.now()) / 1000))
   }
 
   setupCircle() {
     // SVG circle circumference = 2πr, where r = 45 (radius)
     this.circumference = 2 * Math.PI * 45
     this.circleTarget.style.strokeDasharray = this.circumference
-    this.circleTarget.style.strokeDashoffset = 0
   }
 
   updateDisplay() {
@@ -80,37 +113,30 @@ export default class extends Controller {
   }
 
   updateCircle() {
-    const progress = this.timeRemaining / this.durationValue
-    const offset = this.circumference * (1 - progress)
-    this.circleTarget.style.strokeDashoffset = offset
+    const progress = countdownProgress(this.timeRemaining, this.duration)
+    this.circleTarget.style.strokeDashoffset = this.circumference * (1 - progress)
   }
 
   updateColor() {
-    const newPhase = timerPhase(this.timeRemaining, this.durationValue)
+    const newPhase = timerPhase(this.timeRemaining, this.duration)
 
     this.element.setAttribute("data-phase", newPhase)
 
     // Announce phase changes to screen readers
     if (this.currentPhase !== newPhase) {
-      this.announcePhaseChange(newPhase)
       this.currentPhase = newPhase
+      this.announcePhaseChange(newPhase)
     }
   }
 
   checkUrgency() {
     if (this.urgencyThresholdValue <= 0 || this.urgencyTriggered) return
-    if (this.timeRemaining > this.urgencyThresholdValue) return
+    if (this.timeRemaining <= 0 || this.timeRemaining > this.urgencyThresholdValue) return
 
     this.urgencyTriggered = true
     this.element.style.setProperty("--urgency-scale", this.urgencyScaleValue)
     this.element.dataset.urgency = "active"
-
-    if (this.announcer) {
-      this.announcer.textContent = ""
-      setTimeout(() => {
-        this.announcer.textContent = `${Math.ceil(this.urgencyThresholdValue)} seconds remaining!`
-      }, 50)
-    }
+    this.announce(`${Math.ceil(this.timeRemaining)} seconds remaining!`)
   }
 
   announcePhaseChange(phase) {
@@ -119,11 +145,16 @@ export default class extends Controller {
       red: "Urgent: Less than 25% time remaining",
       zero: "Time is up!"
     }
-    if (messages[phase] && this.announcer) {
-      this.announcer.textContent = ""
-      setTimeout(() => {
-        this.announcer.textContent = messages[phase]
-      }, 50)
-    }
+    if (messages[phase]) this.announce(messages[phase])
+  }
+
+  // Replace any pending message so simultaneous changes are read once.
+  announce(message) {
+    if (!this.announcer) return
+    clearTimeout(this.announceTimeout)
+    this.announcer.textContent = ""
+    this.announceTimeout = setTimeout(() => {
+      if (this.announcer) this.announcer.textContent = message
+    }, 50)
   }
 }
