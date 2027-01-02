@@ -166,4 +166,78 @@ class VoteSubmittedJobTest < ActiveSupport::TestCase
     @user1.reload
     assert_equal UserStatus::Voted, @user1.status
   end
+
+  test "publishes the voter's checkmark while the round is open" do
+    vote = Vote.create!(user: @user1, answer: @answer2, game: @game, game_prompt: @game_prompt)
+
+    broadcasts = capture_broadcasts { VoteSubmittedJob.perform_now(vote) }
+
+    roster = broadcasts.find { |_, options| options[:target] == "user_list_user_#{@user1.id}" }
+    assert roster, "expected a roster update"
+    assert_equal true, roster[1][:locals][:completed]
+    avatar = broadcasts.find { |_, options| options[:target] == "waiting_room_user_#{@user1.id}" }
+    assert_equal UserStatus::Voted, avatar[1][:locals][:user].status
+  end
+
+  test "a vote accepted before the next round starts publishes no late checkmark" do
+    next_blank = Blank.create!(story: @story, tags: "adj")
+    next_prompt = Prompt.create!(description: "VSJ late #{SecureRandom.hex(4)}", tags: "adj", creator: @editor)
+    next_game_prompt = GamePrompt.create!(game: @game, prompt: next_prompt, blank: next_blank, order: 1)
+    vote = Vote.create!(user: @user1, answer: @answer2, game: @game, game_prompt: @game_prompt)
+    room = vote.game.room
+    original_lock = Room.instance_method(:with_lock)
+    lock_calls = 0
+
+    broadcasts = capture_broadcasts do
+      room.stub(:with_lock, lambda { |*args, &block|
+        lock_calls += 1
+        # The next round begins after the status write commits but before
+        # the job publishes it.
+        if lock_calls == 2
+          Room.where(id: room.id).update_all(status: RoomStatus::Answering)
+          Game.where(id: @game.id).update_all(current_game_prompt_id: next_game_prompt.id)
+          User.where(room_id: room.id).update_all(status: UserStatus::Answering)
+        end
+        original_lock.bind_call(room, *args, &block)
+      }) do
+        VoteSubmittedJob.perform_now(vote)
+      end
+    end
+
+    assert_equal 2, lock_calls
+    assert_empty broadcasts, "a late vote must not publish a checkmark into the next round"
+    assert_equal UserStatus::Answering, @user1.reload.status
+  end
+
+  test "a vote whose player status was reset publishes no checkmark" do
+    vote = Vote.create!(user: @user1, answer: @answer2, game: @game, game_prompt: @game_prompt)
+    room = vote.game.room
+    original_lock = Room.instance_method(:with_lock)
+    lock_calls = 0
+
+    broadcasts = capture_broadcasts do
+      room.stub(:with_lock, lambda { |*args, &block|
+        lock_calls += 1
+        User.where(id: @user1.id).update_all(status: UserStatus::Voting) if lock_calls == 2
+        original_lock.bind_call(room, *args, &block)
+      }) do
+        VoteSubmittedJob.perform_now(vote)
+      end
+    end
+
+    assert_empty broadcasts
+  end
+
+  private
+
+  def capture_broadcasts
+    broadcasts = []
+    record = proc { |*args, **options| broadcasts << [ args, options ] }
+    Turbo::StreamsChannel.stub(:broadcast_replace_to, record) do
+      Turbo::StreamsChannel.stub(:broadcast_action_to, record) do
+        yield
+      end
+    end
+    broadcasts
+  end
 end

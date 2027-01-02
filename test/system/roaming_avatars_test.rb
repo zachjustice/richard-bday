@@ -44,6 +44,71 @@ class RoamingAvatarsTest < ApplicationSystemTestCase
     assert_no_selector ".roaming-avatar-status"
   end
 
+  test "a late previous-round completion does not show a checkmark" do
+    visit_as_discord_user(@player1, show_room_path)
+    assert_selector ".roaming-avatar[aria-label='Bob']", wait: 5
+
+    set_phase("Answering")
+    set_status(@player2, "Voted") # late broadcast from the previous round
+    within_avatar("Bob") do
+      assert_selector ".roaming-avatar-status--pending", visible: :all
+      assert_no_selector ".roaming-avatar-status--done", visible: :all
+    end
+
+    set_status(@player2, "Answered")
+    within_avatar("Bob") { assert_selector ".roaming-avatar-status--done", visible: :all }
+
+    # Entering Voting keeps the answer checkmark from carrying over.
+    set_phase("Voting")
+    within_avatar("Bob") do
+      assert_selector ".roaming-avatar-status--pending", visible: :all
+      assert_no_selector ".roaming-avatar-status--done", visible: :all
+    end
+  end
+
+  test "celebrations stop when the room leaves FinalResults" do
+    visit_as_discord_user(@player1, show_room_path)
+    assert_selector ".roaming-avatar[aria-label='Bob']", wait: 5
+    # Animations disabled: in-flight effects would never clean themselves up.
+    page.execute_script("const s = document.createElement('style'); s.textContent = '* { animation: none !important; }'; document.head.appendChild(s)")
+
+    set_phase("FinalResults")
+    page.execute_script(<<~JS)
+      const controller = window.Stimulus.getControllerForElementAndIdentifier(document.getElementById("roaming-avatars"), "roaming-avatars")
+      const bob = document.querySelector(".roaming-avatar[aria-label='Bob']")
+      controller.spawnFirework({ el: bob, h: 40 })
+      const spark = document.createElement("div")
+      spark.className = "roaming-avatar-spark"
+      bob.appendChild(spark)
+    JS
+    assert_selector ".roaming-avatar-rocket", visible: :all
+    assert_selector ".roaming-avatar-spark", visible: :all
+
+    set_phase("Credits")
+    assert_no_selector ".roaming-avatar-rocket, .roaming-avatar-burst, .roaming-avatar-spark", visible: :all
+    assert page.evaluate_script(<<~JS), "firework timer still scheduled after leaving FinalResults"
+      window.Stimulus.getControllerForElementAndIdentifier(document.getElementById("roaming-avatars"), "roaming-avatars").fireworkTimer == null
+    JS
+  end
+
+  test "round awards do not carry into the credits" do
+    visit_as_discord_user(@player1, show_room_path)
+    assert_selector ".roaming-avatar[aria-label='Bob']", wait: 5
+
+    set_phase("Results")
+    page.execute_script("document.getElementById('waiting_room_user_#{@player2.id}').dataset.accolade = 'winner podium_1st'")
+    within_avatar("Bob") do
+      assert_selector ".roaming-avatar-crown", visible: :all
+      assert_no_selector ".roaming-avatar-trophy", visible: :all
+    end
+
+    set_phase("Credits")
+    within_avatar("Bob") do
+      assert_no_selector ".roaming-avatar-crown", visible: :all
+      assert_selector ".roaming-avatar-trophy", visible: :all
+    end
+  end
+
   private
 
   # Set a plain cookie to simulate Discord auth, then visit the target page.
@@ -53,5 +118,17 @@ class RoamingAvatarsTest < ApplicationSystemTestCase
     page.execute_script("document.cookie = 'discord_test_user_id=#{user.id}; path=/'")
     page.execute_script("window.location.href = '#{path}'")
     assert_text "Welcome", wait: 5
+  end
+
+  def set_phase(phase)
+    page.execute_script("document.getElementById('roaming-avatars').dataset.roamingAvatarsPhaseValue = '#{phase}'")
+  end
+
+  def set_status(user, status)
+    page.execute_script("document.getElementById('waiting_room_user_#{user.id}').dataset.status = '#{status}'")
+  end
+
+  def within_avatar(name, &block)
+    within(find(".roaming-avatar[aria-label='#{name}']", visible: :all), &block)
   end
 end
