@@ -18,7 +18,7 @@ class AvatarsController < ApplicationController
     old_avatar = @current_user.avatar
     @current_user.avatar = new_avatar
 
-    if save_reservation
+    if save_reservation(new_avatar)
       broadcast_avatar_update(old_avatar)
       render_avatar_success
     else
@@ -29,10 +29,22 @@ class AvatarsController < ApplicationController
 
   private
 
-  def save_reservation
-    @current_user.save
-  rescue ActiveRecord::RecordNotUnique
-    false
+  def save_reservation(new_avatar)
+    retries = 0
+    begin
+      @current_user.save
+    rescue ActiveRecord::RecordNotUnique
+      false
+    rescue ActiveRecord::StatementInvalid => error
+      raise unless error.cause.is_a?(SQLite3::BusyException) && retries < 2
+
+      # save has rolled back by this point. Reload before validating again so
+      # the next attempt sees reservations committed by the other connection.
+      retries += 1
+      @current_user.reload
+      @current_user.avatar = new_avatar
+      retry
+    end
   end
 
   def broadcast_avatar_update(old_avatar)
