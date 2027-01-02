@@ -166,4 +166,32 @@ class EditorEmailsControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to editor_login_path
     assert_equal "confirmed@example.com", @editor.reload.email
   end
+
+  test "invalid replacement request leaves previous confirmation link usable" do
+    _, token = EditorEmailChange.create_with_token(editor: @editor, new_email: "first@example.com")
+    sign_in_as_editor(@editor_session)
+
+    assert_no_difference("EditorEmailChange.count") do
+      post editor_email_path, params: { new_email: "not-an-email" }
+    end
+    assert_response :unprocessable_entity
+
+    get editor_confirm_email_path(token: token)
+
+    assert_match(/email has been updated/, flash[:notice])
+    assert_equal "first@example.com", @editor.reload.email
+  end
+
+  test "second confirmation of the same link does not retire new sessions" do
+    _, token = EditorEmailChange.create_with_token(editor: @editor, new_email: "confirmed@example.com")
+
+    get editor_confirm_email_path(token: token)
+    assert_match(/email has been updated/, flash[:notice])
+    new_session = @editor.editor_sessions.create!(ip_address: "127.0.0.1", user_agent: "test")
+
+    get editor_confirm_email_path(token: token)
+
+    assert_match(/expired or already been used/, flash[:alert])
+    assert EditorSession.exists?(new_session.id)
+  end
 end

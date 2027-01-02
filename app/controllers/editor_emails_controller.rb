@@ -64,12 +64,13 @@ class EditorEmailsController < ApplicationController
       return
     end
 
-    if email_change.editor.update(email: email_change.new_email)
-      email_change.mark_used!
-      email_change.editor.editor_sessions.destroy_all
+    case email_change.confirm!
+    when :confirmed
       redirect_to editor_login_path, notice: "Your email has been updated. Please sign in."
+    when :email_taken
+      redirect_to editor_login_path, alert: "That email is now registered to another account."
     else
-      redirect_to editor_login_path, alert: "Unable to update email. Please try again."
+      redirect_to editor_login_path, alert: "This confirmation link has expired or already been used."
     end
   end
 end
