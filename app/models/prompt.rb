@@ -12,6 +12,13 @@ class Prompt < ApplicationRecord
   validates :description, presence: true, uniqueness: true
   validates :tags, presence: true
   validates_slur_free :description, :tags
+  validate :dealt_description_unchanged, on: :update
+
+  def dealt_description_unchanged
+    return unless will_save_change_to_description? && game_prompts.exists?
+
+    errors.add(:description, "cannot be changed after this prompt has been used in a game")
+  end
 
   def owned_by?(editor)
     creator_id == editor&.id

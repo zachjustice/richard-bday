@@ -264,6 +264,8 @@ class RoomStatusServicePhaseDataTest < ActiveSupport::TestCase
 end
 
 class RoomStatusServiceFinalResultsTest < ActiveSupport::TestCase
+  # Scenario text is set directly after game creation to exercise final results
+  # rendering; editor changes to played stories have separate request coverage.
   def setup
     suffix = SecureRandom.hex(4)
 
@@ -274,10 +276,10 @@ class RoomStatusServiceFinalResultsTest < ActiveSupport::TestCase
 
     @room = Room.create!(code: "fr#{suffix}", status: RoomStatus::FinalResults, voting_style: "vote_once")
     @story = Story.create!(title: "FR #{suffix}", text: "placeholder", original_text: "original", published: true)
-    @game = Game.create!(story: @story, room: @room)
-
     @blank1 = Blank.create!(story: @story, tags: "noun")
     @blank2 = Blank.create!(story: @story, tags: "adj")
+    @story.update!(text: "The {#{@blank1.id}} was {#{@blank2.id}}.")
+    @game = Game.create!(story: @story, room: @room)
 
     @editor = Editor.create!(username: "fr#{suffix}", email: "fr#{suffix}@test.com", password: "password123", password_confirmation: "password123")
     @prompt1 = Prompt.create!(description: "FR prompt1 #{suffix}", tags: "noun", creator: @editor)
@@ -293,7 +295,7 @@ class RoomStatusServiceFinalResultsTest < ActiveSupport::TestCase
   end
 
   test "maps single winning answer to blank placeholder" do
-    @story.update!(text: "The {#{@blank1.id}} was great.")
+    @story.update_column(:text, "The {#{@blank1.id}} was great.")
     answer = Answer.create!(game_prompt: @gp1, game: @game, user: @player1, text: "dog", won: true)
 
     result = RoomStatusService.new(@room).call
@@ -303,7 +305,7 @@ class RoomStatusServiceFinalResultsTest < ActiveSupport::TestCase
   end
 
   test "maps multiple blanks to their winning answers" do
-    @story.update!(text: "The {#{@blank1.id}} was very {#{@blank2.id}}.")
+    @story.update_column(:text, "The {#{@blank1.id}} was very {#{@blank2.id}}.")
     Answer.create!(game_prompt: @gp1, game: @game, user: @player1, text: "cat", won: true)
     Answer.create!(game_prompt: @gp2, game: @game, user: @player1, text: "fluffy", won: true)
 
@@ -316,7 +318,7 @@ class RoomStatusServiceFinalResultsTest < ActiveSupport::TestCase
   end
 
   test "uses smoothed_text via display_text when available" do
-    @story.update!(text: "The {#{@blank1.id}} was great.")
+    @story.update_column(:text, "The {#{@blank1.id}} was great.")
     answer = Answer.create!(game_prompt: @gp1, game: @game, user: @player1, text: "dog", won: true)
     answer.update!(smoothed_text: "adorable puppy")
 
@@ -327,7 +329,6 @@ class RoomStatusServiceFinalResultsTest < ActiveSupport::TestCase
   end
 
   test "selects missing winners so the final story is complete" do
-    @story.update!(text: "The {#{@blank1.id}} was {#{@blank2.id}}.")
     Answer.create!(game_prompt: @gp1, game: @game, user: @player1, text: "dog", won: false)
 
     result = RoomStatusService.new(@room).call

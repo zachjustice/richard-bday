@@ -53,6 +53,7 @@ class StoriesController < ApplicationController
     return if performed?
 
     @genres = Genre.all.order(:name)
+    @blanks = @story.blanks.includes(prompts: :creator).order(:id)
 
     if @story.update(story_params)
       respond_to do |format|

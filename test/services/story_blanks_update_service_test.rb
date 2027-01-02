@@ -156,6 +156,22 @@ class StoryBlanksUpdateServiceTest < ActiveSupport::TestCase
     assert_equal sp_count_before, StoryPrompt.where(story: @story, blank: @blank).count
   end
 
+  test "rejects a prompt id with a numeric prefix without changing links" do
+    other_prompt = Prompt.create!(description: "SBUS other #{@suffix}", tags: "noun", creator: @editor)
+    params = {
+      tags: "changed",
+      existing_prompt_ids: [ @existing_prompt.id.to_s, "#{other_prompt.id}junk" ],
+      new_prompts: []
+    }
+
+    result = StoryBlanksUpdateService.new(story: @story, blank: @blank, params: params, creator: @editor).call
+
+    assert_not result.success
+    assert_includes result.errors.join, "#{other_prompt.id}junk"
+    assert_equal "noun", @blank.reload.tags
+    assert_equal [ @existing_prompt.id ], @blank.story_prompts.pluck(:prompt_id)
+  end
+
   test "reports existing prompt ids that no longer resolve and keeps the current links" do
     params = {
       tags: "noun",

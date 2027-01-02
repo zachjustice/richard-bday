@@ -19,6 +19,7 @@ class StoryEditingTest < ApplicationSystemTestCase
   end
 
   test "editor can update story" do
+    @story = Story.create!(title: "Editable #{SecureRandom.hex(4)}", original_text: "Original", text: "Draft", author: editors(:one))
     visit edit_story_path(@story)
 
     fill_in "Story Title", with: "Updated Title"
@@ -216,6 +217,8 @@ class StoryEditingTest < ApplicationSystemTestCase
   # --- Inline Prompt Editing ---
 
   test "editor can edit owned prompt inline" do
+    @prompt_one = Prompt.create!(description: "Unused #{SecureRandom.hex(4)}", tags: @blank_one.tags, creator: editors(:one))
+    StoryPrompt.create!(story: @story, blank: @blank_one, prompt: @prompt_one)
     visit edit_story_path(@story)
 
     within "#prompt_#{@prompt_one.id}" do

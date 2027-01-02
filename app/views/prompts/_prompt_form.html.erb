@@ -4,6 +4,14 @@
     method: :patch,
     class: "flex flex-col gap-4 animate-slide-in" do |form| %>
 
+  <% if prompt.errors.any? %>
+    <div class="text-error" role="alert">
+      <% prompt.errors.full_messages.each do |message| %>
+        <p><%= message %></p>
+      <% end %>
+    </div>
+  <% end %>
+
   <div class="flex flex-col gap-2">
     <%= form.label :description, "Prompt Question", class: "font-semibold text-ink" %>
     <%= form.text_area :description,

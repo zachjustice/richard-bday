@@ -139,6 +139,24 @@ class StoryBlanksServiceTest < ActiveSupport::TestCase
     assert_equal story_prompt_count_before, StoryPrompt.count
   end
 
+  test "rolls back when a selected prompt disappears after preflight validation" do
+    selected = Prompt.create!(description: "SBS removed #{@suffix}", tags: "noun", creator: @editor)
+    params = { tags: "noun", existing_prompt_ids: [ selected.id.to_s ], new_prompts: [] }
+    service = StoryBlanksService.new(story: @story, params: params, creator: @editor)
+    original_create_blank = service.method(:create_blank)
+
+    service.define_singleton_method(:create_blank) do
+      selected.destroy!
+      original_create_blank.call
+    end
+
+    assert_no_difference([ "Blank.count", "StoryPrompt.count" ]) do
+      result = service.call
+      assert_not result.success
+      assert_includes result.errors.join, "Prompt not found: #{selected.id}"
+    end
+  end
+
   test "reports existing prompt ids that no longer resolve" do
     params = {
       tags: "noun",

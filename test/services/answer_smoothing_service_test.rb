@@ -5,20 +5,20 @@ require "minitest/mock"
 require "ostruct"
 
 class AnswerSmoothingServiceTest < ActiveSupport::TestCase
+  # Context cases set scenario text directly after setup; editor changes to played
+  # stories are covered by the request regression tests.
   def setup
     # Create isolated test data to avoid fixture conflicts
     suffix = SecureRandom.hex(4)
     @room = Room.create!(code: "smooth#{suffix}", status: RoomStatus::WaitingRoom, smooth_answers: true)
     @story = Story.create!(title: "SmoothTest Story #{suffix}", text: "The {BLANK} went to the store.", original_text: "Test", published: true)
-    @game = Game.create!(story: @story, room: @room)
     @blank = Blank.create!(story: @story, tags: "noun")
+    @story.update!(text: "The {#{@blank.id}} went to the store.")
+    @game = Game.create!(story: @story, room: @room)
     @editor = Editor.create!(username: "sm#{suffix}", email: "sm#{suffix}@test.com", password: "password123", password_confirmation: "password123")
     @prompt = Prompt.create!(description: "What do you do when hurt?", tags: "action", creator: @editor)
     @game_prompt = GamePrompt.create!(game: @game, prompt: @prompt, blank: @blank, order: 0)
     @user = User.create!(name: "Smth#{suffix[0..5]}", room: @room, role: User::PLAYER)
-
-    # Update story text with actual blank id
-    @story.update!(text: "The {#{@blank.id}} went to the store.")
 
     @answer = Answer.create!(
       game_prompt: @game_prompt,
@@ -40,8 +40,6 @@ class AnswerSmoothingServiceTest < ActiveSupport::TestCase
   test "extracts context correctly from story" do
     # Story text is "The {1} went to the {2}."
     # Blank three has id that creates placeholder {<id>}
-    @story.update!(text: "The {#{@blank.id}} went to the store.")
-
     service = AnswerSmoothingService.new(@answer)
     context = service.send(:extract_context)
 
@@ -50,7 +48,7 @@ class AnswerSmoothingServiceTest < ActiveSupport::TestCase
   end
 
   test "handles placeholder at start of story" do
-    @story.update!(text: "{#{@blank.id}} is a great place to visit.")
+    @story.update_column(:text, "{#{@blank.id}} is a great place to visit.")
 
     service = AnswerSmoothingService.new(@answer)
     context = service.send(:extract_context)
@@ -60,7 +58,7 @@ class AnswerSmoothingServiceTest < ActiveSupport::TestCase
   end
 
   test "handles placeholder at end of story" do
-    @story.update!(text: "I really love {#{@blank.id}}")
+    @story.update_column(:text, "I really love {#{@blank.id}}")
 
     service = AnswerSmoothingService.new(@answer)
     context = service.send(:extract_context)
@@ -70,7 +68,7 @@ class AnswerSmoothingServiceTest < ActiveSupport::TestCase
   end
 
   test "returns original text when placeholder not found" do
-    @story.update!(text: "No placeholder here")
+    @story.update_column(:text, "No placeholder here")
 
     service = AnswerSmoothingService.new(@answer)
     context = service.send(:extract_context)
@@ -81,7 +79,7 @@ class AnswerSmoothingServiceTest < ActiveSupport::TestCase
 
   test "includes adjacent sentences when current sentence is very short" do
     # Sentence with only 1 word (< MIN_SENTENCE_WORDS=2) should include neighbors
-    @story.update!(text: "This is the beginning. {#{@blank.id}}! This is the end.")
+    @story.update_column(:text, "This is the beginning. {#{@blank.id}}! This is the end.")
 
     service = AnswerSmoothingService.new(@answer)
     context = service.send(:extract_context)
@@ -92,7 +90,7 @@ class AnswerSmoothingServiceTest < ActiveSupport::TestCase
 
   test "uses only current sentence when it has enough words" do
     # Sentence with 2+ words should only include the current sentence
-    @story.update!(text: "Before sentence here. I {#{@blank.id}} daily. After sentence here.")
+    @story.update_column(:text, "Before sentence here. I {#{@blank.id}} daily. After sentence here.")
 
     service = AnswerSmoothingService.new(@answer)
     context = service.send(:extract_context)
@@ -104,8 +102,6 @@ class AnswerSmoothingServiceTest < ActiveSupport::TestCase
   end
 
   test "returns original text on API error" do
-    @story.update!(text: "The {#{@blank.id}} went to the store.")
-
     # Stub the client to raise an error
     mock_client = Object.new
     mock_client.define_singleton_method(:messages) { raise StandardError, "API Error" }
@@ -119,7 +115,7 @@ class AnswerSmoothingServiceTest < ActiveSupport::TestCase
   end
 
   test "returns smoothed text on success" do
-    @story.update!(text: "I got stabbed so I {#{@blank.id}}.")
+    @story.update_column(:text, "I got stabbed so I {#{@blank.id}}.")
 
     # Use OpenStruct for simpler mocking - response now includes XML tags
     mock_text = OpenStruct.new(text: "<answer>went to the doctor</answer>")
@@ -138,8 +134,6 @@ class AnswerSmoothingServiceTest < ActiveSupport::TestCase
   end
 
   test "returns original text when API returns empty response" do
-    @story.update!(text: "The {#{@blank.id}} went to the store.")
-
     mock_text = OpenStruct.new(text: "<answer></answer>")
     mock_response = OpenStruct.new(content: [ mock_text ])
     mock_messages = Object.new
@@ -156,8 +150,6 @@ class AnswerSmoothingServiceTest < ActiveSupport::TestCase
   end
 
   test "returns original text when response has no answer tags" do
-    @story.update!(text: "The {#{@blank.id}} went to the store.")
-
     mock_text = OpenStruct.new(text: "some random text without tags")
     mock_response = OpenStruct.new(content: [ mock_text ])
     mock_messages = Object.new
@@ -174,8 +166,6 @@ class AnswerSmoothingServiceTest < ActiveSupport::TestCase
   end
 
   test "handles whitespace-only content in answer tags" do
-    @story.update!(text: "The {#{@blank.id}} went to the store.")
-
     mock_text = OpenStruct.new(text: "<answer>   </answer>")
     mock_response = OpenStruct.new(content: [ mock_text ])
     mock_messages = Object.new
@@ -192,8 +182,6 @@ class AnswerSmoothingServiceTest < ActiveSupport::TestCase
   end
 
   test "handles multiline content in answer tags" do
-    @story.update!(text: "The {#{@blank.id}} went to the store.")
-
     mock_text = OpenStruct.new(text: "<answer>\nmultiline\nanswer\n</answer>")
     mock_response = OpenStruct.new(content: [ mock_text ])
     mock_messages = Object.new
@@ -210,8 +198,6 @@ class AnswerSmoothingServiceTest < ActiveSupport::TestCase
   end
 
   test "returns original text when LLM echoes entire sentence" do
-    @story.update!(text: "The {#{@blank.id}} went to the store.")
-
     # The service builds sentence as "#{context[:before]} [[#{@answer.text}]] #{context[:after]}"
     # which becomes "The [[I go to the doctor]] went to the store."
     echoed_sentence = "The #{@answer.text} went to the store."
@@ -231,8 +217,6 @@ class AnswerSmoothingServiceTest < ActiveSupport::TestCase
   end
 
   test "returns original text when LLM response is too long" do
-    @story.update!(text: "The {#{@blank.id}} went to the store.")
-
     # Response longer than 2x the original answer length should be rejected
     # Original: "I go to the doctor" (19 chars), so >= 38 chars should fail
     long_response = "a" * (@answer.text.length * 2)

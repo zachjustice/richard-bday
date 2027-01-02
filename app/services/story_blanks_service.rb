@@ -3,6 +3,8 @@
 require "ostruct"
 
 class StoryBlanksService
+  MissingPromptsError = Class.new(StandardError)
+
   attr_reader :story, :tags, :existing_prompt_ids, :new_prompts, :errors
 
   def initialize(story:, params:, creator:)
@@ -64,8 +66,7 @@ class StoryBlanksService
     missing = requested - found
     return if missing.empty?
 
-    @errors << "#{missing.size == 1 ? 'Prompt' : 'Prompts'} not found: #{missing.join(', ')}. " \
-               "#{missing.size == 1 ? 'It' : 'They'} may have been deleted; reload and choose again."
+    @errors << prompt_not_found_message(missing)
   end
 
   def create_blank
@@ -89,7 +90,16 @@ class StoryBlanksService
   def find_existing_prompts
     return [] if @existing_prompt_ids.empty?
 
-    Prompt.where(id: @existing_prompt_ids.uniq).to_a
+    prompts = Prompt.where(id: @existing_prompt_ids.uniq).to_a
+    missing = @existing_prompt_ids.uniq - prompts.map { |prompt| prompt.id.to_s }
+    raise MissingPromptsError, prompt_not_found_message(missing) if missing.any?
+
+    prompts
+  end
+
+  def prompt_not_found_message(missing)
+    "#{missing.size == 1 ? 'Prompt' : 'Prompts'} not found: #{missing.join(', ')}. " \
+      "#{missing.size == 1 ? 'It' : 'They'} may have been deleted; reload and choose again."
   end
 
   def create_story_prompts(blank, prompts)

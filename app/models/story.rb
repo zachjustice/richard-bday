@@ -5,6 +5,7 @@ class Story < ApplicationRecord
   validates :original_text, presence: true
   validates :text, presence: true
   validates_slur_free :title, :original_text, :text
+  validate :played_content_unchanged, on: :update
 
   belongs_to :author, class_name: "Editor", optional: true
   has_one :game
@@ -25,6 +26,13 @@ class Story < ApplicationRecord
       where(published: true)
     end
   }
+
+  def played_content_unchanged
+    return unless (will_save_change_to_text? || will_save_change_to_title?) && games.exists?
+
+    errors.add(:text, "cannot be changed after this story has been played in a game") if will_save_change_to_text?
+    errors.add(:title, "cannot be changed after this story has been played in a game") if will_save_change_to_title?
+  end
 
   def owned_by?(editor)
     author_id == editor&.id
