@@ -78,4 +78,45 @@ class StorySelectionAccordionTest < ApplicationSystemTestCase
     assert button_box["top"] >= card_box["top"] - 1,
       "Start Game button (top: #{button_box['top']}) is above the card (top: #{card_box['top']})"
   end
+
+  test "filtering out the selected story deselects it so Start Game cannot launch it" do
+    Story.create!(title: "Zebra Filter Story", text: "A test.", original_text: "A test.", published: true)
+    Story.create!(title: "Yak Filter Story", text: "A test.", original_text: "A test.", published: true)
+    room = visit_story_selection_as_creator
+
+    find("[data-story-title='Zebra Filter Story'] .rounded-xl").click
+    summary = find("[data-story-selection-target='selectedStoryName']", visible: :all)
+    assert_equal "Zebra Filter Story", summary.text(:all)
+
+    find("[data-story-selection-target='storySection'] .accordion-header").click
+    find("[data-story-selection-target='searchInput']").fill_in(with: "Yak Filter")
+    assert_no_selector "[data-story-title='Zebra Filter Story']"
+    assert_equal false, page.evaluate_script("document.querySelector('input[name=story]:checked') !== null")
+    assert_equal "None", summary.text(:all)
+
+    click_button "Start Game"
+    assert_nil room.reload.current_game
+    assert_includes find("[data-story-selection-target='storySection']")[:class], "accordion-section-expanded"
+  end
+
+  test "voting style summary starts from the room and tracks rapid toggles" do
+    room = visit_story_selection_as_creator
+    room.update!(voting_style: "ranked_top_3")
+    visit room_status_path(room)
+    wait_for_page_ready(controller: "story-selection")
+
+    summary = find("[data-story-selection-target='selectedVotingStyle']", visible: :all)
+    assert_equal "Ranked Top 3", summary.text(:all)
+
+    find("[data-story-selection-target='votingSection'] .accordion-header").click
+    5.times do |i|
+      name = i.even? ? "Vote Once" : "Ranked Top 3"
+      find("label[data-voting-style-name='#{name}'] .rounded-xl").click
+      checked = page.evaluate_script("document.querySelector('input[name=\"room[voting_style]\"]:checked').closest('label').dataset.votingStyleName")
+      assert_equal name, checked
+      assert_equal name, summary.text(:all)
+      find("[data-story-selection-target='votingSection'] .accordion-header").click unless i == 4
+    end
+    refute_includes find("[data-story-selection-target='votingSection']")[:class], "accordion-section-expanded"
+  end
 end

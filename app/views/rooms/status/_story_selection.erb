@@ -23,7 +23,7 @@
 
           <%# Summary shown when collapsed %>
           <div class="accordion-summary hidden" data-story-selection-target="storySectionSummary">
-            Selected: <strong data-story-selection-target="selectedStoryName"></strong>
+            Selected: <strong data-story-selection-target="selectedStoryName">None</strong>
           </div>
 
           <div class="accordion-content" data-story-selection-target="storySectionContent">
@@ -97,7 +97,7 @@
 
           <%# Summary shown when collapsed %>
           <div class="accordion-summary hidden" data-story-selection-target="votingSectionSummary">
-            Selected: <strong data-story-selection-target="selectedVotingStyle"></strong>
+            Selected: <strong data-story-selection-target="selectedVotingStyle"><%= room.ranked_voting? ? "Ranked Top 3" : "Vote Once" %></strong>
           </div>
 
           <div class="accordion-content accordion-content-collapsed" data-story-selection-target="votingSectionContent">
@@ -108,7 +108,6 @@
                        <%= "checked" if room.vote_once? %> class="peer sr-only"
                        data-action="change->story-selection#selectVotingStyle">
                 <div class="flex flex-col p-4 rounded-xl border-2 border-ink bg-white transition-all peer-checked:ring-4 peer-checked:ring-accent-tertiary peer-checked:scale-101 shadow-[2px_2px_0_0_var(--color-ink)]"
-                  data-was-checked="<%= room.vote_once? %>"
                   data-action="click->story-selection#selectVotingStyle">
                   <span class="font-bold text-ink">Vote Once</span>
                   <span class="text-sm text-ink/60">Pick your favorite answer</span>
@@ -119,7 +118,6 @@
                        <%= "checked" if room.ranked_voting? %> class="peer sr-only"
                        data-action="change->story-selection#selectVotingStyle">
                 <div class="flex flex-col p-4 rounded-xl border-2 border-ink bg-white transition-all peer-checked:ring-4 peer-checked:ring-accent-tertiary peer-checked:scale-101 shadow-[2px_2px_0_0_var(--color-ink)]"
-                  data-was-checked="<%= room.ranked_voting? %>"
                   data-action="click->story-selection#selectVotingStyle">
                   <span class="font-bold text-ink">Ranked Top 3</span>
                   <span class="text-sm text-ink/60">Drag to rank (30/20/10 pts)</span>
