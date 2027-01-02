@@ -5,6 +5,7 @@ import {
   NAUGHTY, PROLIFIC, EFFICIENT, MISSPELLER, SLOWPOKE, CROWD_PICK,
   CREDITS_TAGS
 } from "lib/accolade_tags"
+import { statusBadgeFor, isCompletionFor, accoladeForPhase, isCelebrationPhase } from "lib/roster_state"
 
 const STORAGE_KEY = "roaming-avatar-positions"
 
@@ -98,7 +99,7 @@ export default class extends Controller {
   savePositions() {
     const data = {}
     this.avatars.forEach((a, id) => {
-      data[id] = { x: a.x, y: a.y, vx: a.vx, vy: a.vy, colorIndex: a.colorIndex, speedMultiplier: a.speedMultiplier, accolade: a.accolade }
+      data[id] = { x: a.x, y: a.y, vx: a.vx, vy: a.vy, colorIndex: a.colorIndex, speedMultiplier: a.speedMultiplier, accolade: a.rawAccolade }
     })
     try { sessionStorage.setItem(STORAGE_KEY, JSON.stringify(data)) } catch (_) {}
   }
@@ -122,13 +123,19 @@ export default class extends Controller {
   }
 
   phaseValueChanged() {
+    // Celebrations belong to the phase that started them.
     this.stopFireworks()
+    this.clearCelebrations()
     this.avatars?.forEach((entry, id) => {
       const li = this.sourceTarget.querySelector(`#${id}`)
       const status = li?.dataset?.status || ""
+      // Re-baseline the status so entering a phase never counts as a fresh
+      // completion, then show only the badge and awards for this phase.
+      entry.prevStatus = status
       this.updateStatusBadge(entry, status)
+      this.applyAccolade(entry, li?.dataset?.accolade ?? entry.rawAccolade ?? "")
     })
-    if (this.phaseValue === "FinalResults") {
+    if (isCelebrationPhase(this.phaseValue)) {
       this.startFireworks()
     }
   }
@@ -268,7 +275,7 @@ export default class extends Controller {
     }
 
     el.style.transform = `translate(${pos.x}px, ${pos.y}px)`
-    const entry = { el, x: pos.x, y: pos.y, vx, vy, w, h, colorIndex: ci, tooltip: null, tooltipTimer: null, statusBadge: null, prevStatus: existingPrevStatus ?? status, crownEl: null, partyHatEl: null, accolade: "", speedMultiplier: 1.0 }
+    const entry = { el, x: pos.x, y: pos.y, vx, vy, w, h, colorIndex: ci, tooltip: null, tooltipTimer: null, statusBadge: null, prevStatus: existingPrevStatus ?? status, crownEl: null, partyHatEl: null, accolade: "", rawAccolade: "", speedMultiplier: 1.0 }
     this.avatars.set(id, entry)
 
     // Restore accolade from saved positions (Turbo navigation persistence)
@@ -324,10 +331,13 @@ export default class extends Controller {
     const prev = entry.prevStatus || ""
     entry.prevStatus = status
 
-    // Detect status transitions for visual effects
-    const submitted = (status === "Answered" || status === "Voted") && prev !== status
-    const changedAnswer = (status === "Answering" && prev === "Answered") ||
-                          (status === "Voting" && prev === "Voted")
+    const phase = this.phaseValue
+
+    // Detect status transitions for visual effects. Only a completion of the
+    // phase on screen celebrates; a late status from another phase does not.
+    const submitted = isCompletionFor(phase, status, prev)
+    const changedAnswer = (phase === "Answering" && status === "Answering" && prev === "Answered") ||
+                          (phase === "Voting" && status === "Voting" && prev === "Voted")
 
     if (submitted) this.spawnSparks(entry)
     if (changedAnswer) this.flashRed(entry)
@@ -338,21 +348,20 @@ export default class extends Controller {
       entry.statusBadge = null
     }
 
-    const phase = this.phaseValue
-    // Only show badges during answering/voting phases
-    if (!phase || phase === "WaitingRoom" || phase === "StorySelection" || phase === "Results" || phase === "FinalResults" || phase === "Credits") return
+    // Only Answering/Voting show badges, and only that phase's "done" status
+    // earns a checkmark (a previous round's "Voted" reads as pending).
+    const kind = statusBadgeFor(phase, status)
+    if (!kind) return
 
     const badge = document.createElement("div")
     badge.className = "roaming-avatar-status"
 
-    if (status === "Answered" || status === "Voted") {
+    if (kind === "done") {
       badge.classList.add("roaming-avatar-status--done")
       badge.textContent = "✓"
-    } else if (status === "Answering" || status === "Voting") {
+    } else {
       badge.classList.add("roaming-avatar-status--pending")
       badge.textContent = "..."
-    } else {
-      return // No badge for unknown status
     }
 
     entry.el.appendChild(badge)
@@ -403,6 +412,8 @@ export default class extends Controller {
   scheduleNextFirework() {
     const delay = 2000 + Math.random() * 13000 // 2-15s
     this.fireworkTimer = setTimeout(() => {
+      this.fireworkTimer = null
+      if (!isCelebrationPhase(this.phaseValue)) return
       this.fireRandomFirework()
       this.scheduleNextFirework()
     }, delay)
@@ -413,6 +424,13 @@ export default class extends Controller {
       clearTimeout(this.fireworkTimer)
       this.fireworkTimer = null
     }
+  }
+
+  // Remove in-flight sparks, rockets and bursts. They normally clean up on
+  // animationend, which never fires when animations are disabled.
+  clearCelebrations() {
+    this.element?.querySelectorAll(".roaming-avatar-spark, .roaming-avatar-rocket, .roaming-avatar-burst")
+      .forEach(el => el.remove())
   }
 
   fireRandomFirework() {
@@ -483,7 +501,11 @@ export default class extends Controller {
     this.applyAccolade(entry, li.dataset.accolade || "")
   }
 
-  applyAccolade(entry, accolade) {
+  applyAccolade(entry, rawAccolade) {
+    // Keep what the server sent so a later phase change can re-filter it,
+    // but only decorate with the awards that match the current phase.
+    entry.rawAccolade = rawAccolade
+    const accolade = accoladeForPhase(rawAccolade, this.phaseValue, CREDITS_TAGS)
     entry.accolade = accolade
 
     // Remove existing decorations
