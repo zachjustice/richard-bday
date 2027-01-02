@@ -10,9 +10,13 @@ export default class extends Controller {
     url: String
   }
 
-  async connect() {
+  connect() {
     this.tooltipReady = false
     this.hideTimer = null
+    this.hovering = false
+    this.pointer = null
+    this.loadPromise = null
+    this.generation = (this.generation || 0) + 1
 
     this.buildTooltip()
     this.buildBridge()
@@ -20,7 +24,7 @@ export default class extends Controller {
     this.boundOnScroll = this.onScroll.bind(this)
     window.addEventListener("scroll", this.boundOnScroll, { capture: true, passive: true })
 
-    await this.loadTooltipContent()
+    this.loadTooltipContent()
   }
 
   buildTooltip() {
@@ -49,34 +53,67 @@ export default class extends Controller {
     this.bridge.addEventListener("mouseleave", () => this.scheduleHide())
   }
 
-  async loadTooltipContent() {
-    if (this.tooltipReady) return
+  // Starts (or joins) a content request. A failed request clears the pending
+  // promise so the next hover retries; results from a disconnected controller
+  // are discarded so detached tooltips never open.
+  loadTooltipContent() {
+    if (this.tooltipReady) return Promise.resolve(true)
+    if (this.loadPromise) return this.loadPromise
 
-    try {
-      const response = await fetch(this.urlValue)
-      if (!response.ok) return
+    const generation = this.generation
+    const frame = this.tooltipFrame
+    const isCurrent = () => generation === this.generation && this.tooltipFrame === frame
 
-      const html = await response.text()
-      const doc = new DOMParser().parseFromString(html, "text/html")
-      const content = doc.querySelector(".tooltip-content")
-      if (!content) return
+    this.loadPromise = (async () => {
+      try {
+        const response = await fetch(this.urlValue)
+        if (!response.ok) return false
 
-      this.tooltipFrame.innerHTML = ""
-      this.tooltipFrame.appendChild(content)
-      this.tooltipReady = true
-    } catch (error) {
-      console.error("Failed to load tooltip:", error)
-    }
+        const html = await response.text()
+        const doc = new DOMParser().parseFromString(html, "text/html")
+        const content = doc.querySelector(".tooltip-content")
+        if (!content || !isCurrent()) return false
+
+        frame.innerHTML = ""
+        frame.appendChild(content)
+        this.tooltipReady = true
+        return true
+      } catch (error) {
+        console.error("Failed to load tooltip:", error)
+        return false
+      } finally {
+        if (isCurrent()) this.loadPromise = null
+      }
+    })()
+
+    return this.loadPromise
   }
 
   show(event) {
     this.cancelHide()
-    if (!this.tooltipReady) return
+    this.hovering = true
+    this.pointer = { clientX: event.clientX, clientY: event.clientY }
+
+    if (this.tooltipReady) {
+      this.display()
+      return
+    }
+
+    const generation = this.generation
+    this.loadTooltipContent().then((loaded) => {
+      if (loaded && generation === this.generation && this.hovering) this.display()
+    })
+  }
+
+  display() {
+    if (!this.tooltipReady || !this.tooltipFrame || !this.tooltipFrame.isConnected) return
+    if (this.element && this.element.isConnected === false) return
     this.tooltipFrame.classList.remove("hidden")
-    this.position(event)
+    this.position(this.pointer)
   }
 
   hide() {
+    this.hovering = false
     this.scheduleHide()
   }
 
@@ -181,6 +218,9 @@ export default class extends Controller {
   }
 
   disconnect() {
+    this.generation = (this.generation || 0) + 1
+    this.hovering = false
+    this.loadPromise = null
     this.cancelHide()
     if (this.boundOnScroll) {
       window.removeEventListener("scroll", this.boundOnScroll, { capture: true, passive: true })
