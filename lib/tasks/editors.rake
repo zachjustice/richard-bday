@@ -30,25 +30,26 @@ namespace :editors do
       exit 0 unless response == "y"
     end
 
-    invitation, token = EditorInvitation.create_with_token(email: email)
+    result = EditorInvitation.invite(email: email)
 
-    if invitation.persisted?
-      EditorMailer.invitation(invitation, token).deliver_now
+    if result.success?
+      invitation = result.invitation
       puts "Invitation sent to #{email}"
       puts "Link expires: #{invitation.expires_at}"
+      puts "Earlier pending invitations for this email no longer work." if existing
 
       # Output magic link in non-production environments
       unless Rails.env.production?
         signup_url = Rails.application.routes.url_helpers.editor_signup_url(
-          token: token,
+          token: result.token,
           host: Rails.application.config.action_mailer.default_url_options[:host],
           port: Rails.application.config.action_mailer.default_url_options[:port]
         )
         puts "Magic link (dev only): #{signup_url}"
       end
     else
-      puts "Failed to create invitation:"
-      invitation.errors.full_messages.each { |msg| puts "  - #{msg}" }
+      puts "Failed to send invitation: #{result.error}"
+      puts "No new invitation was saved." + (existing ? " The earlier pending invitation still works." : "")
       exit 1
     end
   end
@@ -99,11 +100,19 @@ namespace :editors do
   desc "Delete an editor account"
   task :delete, [ :username ] => :environment do |t, args|
     editor = Editor.find_by(username: args[:username])
-    if editor
-      editor.destroy
-      puts "Editor '#{args[:username]}' deleted."
-    else
+    if editor.nil?
       puts "Editor '#{args[:username]}' not found."
+      exit 1
+    elsif editor.destroy
+      puts "Editor '#{args[:username]}' deleted. Their stories were kept without an author."
+    else
+      prompt_count = editor.prompts.count
+      puts "Error: Editor '#{args[:username]}' was not deleted."
+      if prompt_count.positive?
+        puts "They still own #{prompt_count} #{'prompt'.pluralize(prompt_count)}. Reassign or delete those prompts first."
+      else
+        editor.errors.full_messages.each { |msg| puts "  - #{msg}" }
+      end
       exit 1
     end
   end

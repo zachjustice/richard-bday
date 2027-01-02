@@ -1,4 +1,5 @@
 require "test_helper"
+require "minitest/mock"
 
 class EditorInvitationsControllerTest < ActionDispatch::IntegrationTest
   setup do
@@ -62,5 +63,65 @@ class EditorInvitationsControllerTest < ActionDispatch::IntegrationTest
     end
 
     assert_response :unprocessable_entity
+  end
+
+  test "create with an expired token does not create an editor" do
+    @invitation.update!(expires_at: 1.minute.ago)
+
+    assert_no_difference("Editor.count") do
+      post editor_signup_path(token: @token), params: {
+        editor: { username: "late_editor", password: "securepassword123" }
+      }
+    end
+
+    assert_redirected_to editor_login_path
+    assert_equal "Invalid or expired invitation.", flash[:alert]
+    assert_not @invitation.reload.accepted?
+  end
+
+  test "create with a superseded token after a resend does not create an editor" do
+    EditorInvitation.invite(email: "neweditor@example.com")
+
+    assert_no_difference("Editor.count") do
+      post editor_signup_path(token: @token), params: {
+        editor: { username: "old_link_editor", password: "securepassword123" }
+      }
+    end
+
+    assert_redirected_to editor_login_path
+  end
+
+  test "create rolls back the account when accepting the invitation fails" do
+    EditorInvitation.stub_any_instance(:mark_accepted!, ->(*) { raise ActiveRecord::RecordInvalid, EditorInvitation.new }) do
+      assert_no_difference([ "Editor.count", "EditorSession.count" ]) do
+        post editor_signup_path(token: @token), params: {
+          editor: { username: "new_editor", password: "securepassword123" }
+        }
+      end
+    end
+
+    assert_response :unprocessable_entity
+    assert_match "Your account could not be created", response.body
+    assert_not @invitation.reload.accepted?
+
+    post editor_signup_path(token: @token), params: {
+      editor: { username: "new_editor", password: "securepassword123" }
+    }
+    assert_redirected_to stories_path
+    assert @invitation.reload.accepted?
+  end
+
+  test "create shows an error when the email was registered after the invitation" do
+    Editor.create!(username: "other_path", email: "neweditor@example.com", password: "password123")
+
+    assert_no_difference("Editor.count") do
+      post editor_signup_path(token: @token), params: {
+        editor: { username: "new_editor", password: "securepassword123" }
+      }
+    end
+
+    assert_response :unprocessable_entity
+    assert_match "Email is already registered", response.body
+    assert_not @invitation.reload.accepted?
   end
 end
