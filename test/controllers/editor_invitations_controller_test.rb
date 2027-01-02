@@ -37,6 +37,24 @@ class EditorInvitationsControllerTest < ActionDispatch::IntegrationTest
     assert_match /already been used/, flash[:alert]
   end
 
+  test "show with sending token redirects instead of showing signup form" do
+    @invitation.update!(state: "sending")
+
+    get editor_signup_path(token: @token)
+
+    assert_redirected_to editor_login_path
+    assert_equal "Invalid invitation link.", flash[:alert]
+  end
+
+  test "show with superseded token redirects instead of showing signup form" do
+    @invitation.update!(state: "superseded")
+
+    get editor_signup_path(token: @token)
+
+    assert_redirected_to editor_login_path
+    assert_equal "Invalid invitation link.", flash[:alert]
+  end
+
   test "create with valid params creates editor and starts session" do
     assert_difference("Editor.count", 1) do
       post editor_signup_path(token: @token), params: {

@@ -81,6 +81,24 @@ class EditorInvitationTest < ActiveSupport::TestCase
     assert_equal [ second.invitation ], EditorInvitation.pending.where(email: "invitee@example.com").to_a
   end
 
+  test "resend supersedes earlier pending links when an account is created during delivery" do
+    first = EditorInvitation.invite(email: "invitee@example.com")
+    delivery = Object.new
+    delivery.define_singleton_method(:deliver_now) do
+      Editor.create!(username: "created_elsewhere", email: "invitee@example.com", password: "securepassword123")
+    end
+
+    result = nil
+    EditorMailer.stub(:invitation, ->(*) { delivery }) do
+      result = EditorInvitation.invite(email: "invitee@example.com")
+    end
+
+    assert_not result.success?
+    assert_equal "superseded", result.invitation.reload.state
+    assert_equal "superseded", first.invitation.reload.state
+    assert_empty EditorInvitation.pending.where(email: "invitee@example.com")
+  end
+
   test "resend cannot activate a new link when the old link is accepted during delivery" do
     first = EditorInvitation.invite(email: "invitee@example.com")
     delivery = Object.new

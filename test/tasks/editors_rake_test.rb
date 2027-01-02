@@ -58,6 +58,23 @@ class EditorsRakeTest < ActiveSupport::TestCase
     assert_equal 1, EditorInvitation.pending.where(email: "invitee@example.com").count
   end
 
+  test "editors:invite ignores an unexpired superseded invitation" do
+    superseded, = EditorInvitation.create_with_token(email: "invitee@example.com", state: "superseded")
+
+    out = nil
+    $stdin.stub(:gets, nil) do
+      assert_emails 1 do
+        out, status = run_task("editors:invite", "invitee@example.com")
+        assert_equal 0, status
+      end
+    end
+
+    assert_match "Invitation sent to invitee@example.com", out
+    assert_no_match(/pending invitation already exists|Earlier pending invitations/, out)
+    assert_equal "superseded", superseded.reload.state
+    assert_equal 1, EditorInvitation.pending.where(email: "invitee@example.com").count
+  end
+
   test "editors:invite reports failed delivery and keeps no pending invitation" do
     delivery = Object.new
     def delivery.deliver_now = raise(Net::SMTPFatalError.new("550 mailbox unavailable"))

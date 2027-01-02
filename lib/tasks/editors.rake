@@ -20,9 +20,7 @@ namespace :editors do
     end
 
     # Check for pending invitation
-    existing = EditorInvitation.where(email: email, accepted_at: nil)
-                               .where("expires_at > ?", Time.current)
-                               .first
+    existing = EditorInvitation.pending.find_by(email: email)
     if existing
       puts "Warning: A pending invitation already exists for this email (expires #{existing.expires_at})"
       print "Send a new invitation anyway? [y/N] "

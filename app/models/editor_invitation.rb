@@ -67,11 +67,12 @@ class EditorInvitation < ApplicationRecord
       previous.each(&:lock!)
       invitation.lock! unless invitation.id == oldest.id
 
+      previous.each { |older| older.update!(state: "superseded") }
+
       if Editor.exists?(email: normalized)
         invitation.update!(state: "superseded")
         result = account_exists_result(invitation)
       else
-        previous.each { |older| older.update!(state: "superseded") }
         invitation.update!(state: "pending")
         result = InviteResult.new(invitation: invitation, token: token)
       end
