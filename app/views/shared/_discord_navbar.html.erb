@@ -92,6 +92,7 @@
     <button type="button"
             class="nav-tooltip nav-tooltip-center hidden p-1.5 rounded-lg cursor-pointer transition-all hover:bg-ink/5 active:scale-95 text-ink/60 hover:text-ink"
             data-controller="audience-share"
+            data-audience-share-room-code-value="<%= room.code %>"
             data-action="click->audience-share#requestRestore audience-qr-dismissed@window->audience-share#show audience-qr-restored@window->audience-share#hide"
             aria-label="Show audience QR code">
       <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
