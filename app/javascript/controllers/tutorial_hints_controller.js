@@ -12,6 +12,33 @@ const SEEN_LS_KEY = {
 }
 const DISMISSED_LS_KEY = "blanksies_hints_dismissed"
 
+// In-memory fallback so preferences still apply for this page session when
+// localStorage is unavailable (private mode, disabled storage, quota errors).
+const memoryStore = new Map()
+
+function readStorage(key) {
+  try {
+    return globalThis.localStorage.getItem(key)
+  } catch {
+    return memoryStore.has(key) ? memoryStore.get(key) : null
+  }
+}
+
+function writeStorage(key, value) {
+  if (value === null) {
+    memoryStore.delete(key)
+  } else {
+    memoryStore.set(key, value)
+  }
+  try {
+    if (value === null) {
+      globalThis.localStorage.removeItem(key)
+    } else {
+      globalThis.localStorage.setItem(key, value)
+    }
+  } catch {}
+}
+
 const hasTargetProp = (key) => `has${key.charAt(0).toUpperCase()}${key.slice(1)}HintTarget`
 const targetProp = (key) => `${key}HintTarget`
 
@@ -56,10 +83,16 @@ export default class extends Controller {
 
   // Driven by Stimulus target lifecycle — fires when the final story partial is rendered
   finalStoryHintTargetConnected(target) {
+    this.scheduleFinalStoryHint(target)
+  }
+
+  scheduleFinalStoryHint(target) {
     if (this.editorAuthenticatedValue) return
     if (this.hintsDismissed()) return
     if (this.isSeen("finalStory")) return
 
+    if (this.finalStoryShowTimeout) clearTimeout(this.finalStoryShowTimeout)
+    this.detachFinalStoryListeners()
     this.finalStoryShowTimeout = setTimeout(() => {
       if (!this.isConnected) return
       const blank = document.querySelector(".game-prompt-answer")
@@ -171,6 +204,9 @@ export default class extends Controller {
 
   dismissOnClick(event) {
     if (event.target.closest(".tutorial-hint")) return
+    // Interacting with settings (e.g. re-enabling hints, then closing the
+    // modal) should not immediately dismiss the hints being restored.
+    if (event.target.closest(".settings-modal")) return
     this.hideAllVisibleHints()
   }
 
@@ -243,10 +279,30 @@ export default class extends Controller {
   updatePreference(event) {
     if (event.target.checked) {
       this.setHintsDismissed(true)
+      this.cancelPendingHints()
       this.hideAllHintsRegardlessOfState()
     } else {
       this.setHintsDismissed(false)
       this.clearAllSeen()
+      this.restoreHints()
+    }
+  }
+
+  cancelPendingHints() {
+    if (this.showTimeout) clearTimeout(this.showTimeout)
+    if (this.finalStoryShowTimeout) clearTimeout(this.finalStoryShowTimeout)
+    this.showTimeout = null
+    this.finalStoryShowTimeout = null
+    this.detachFinalStoryListeners()
+  }
+
+  // Re-enabling hints shows every hint present on the page again
+  restoreHints() {
+    if (this.editorAuthenticatedValue) return
+    this.cancelPendingHints()
+    this.showTimeout = setTimeout(() => this.showInitialHints(), SHOW_DELAY_MS)
+    if (this.hasFinalStoryHintTarget) {
+      this.scheduleFinalStoryHint(this.finalStoryHintTarget)
     }
   }
 
@@ -257,30 +313,22 @@ export default class extends Controller {
   }
 
   hintsDismissed() {
-    try { return localStorage.getItem(DISMISSED_LS_KEY) === "true" } catch { return false }
+    return readStorage(DISMISSED_LS_KEY) === "true"
   }
 
   setHintsDismissed(value) {
-    try {
-      if (value) {
-        localStorage.setItem(DISMISSED_LS_KEY, "true")
-      } else {
-        localStorage.removeItem(DISMISSED_LS_KEY)
-      }
-    } catch {}
+    writeStorage(DISMISSED_LS_KEY, value ? "true" : null)
   }
 
   isSeen(key) {
-    try { return localStorage.getItem(SEEN_LS_KEY[key]) === "true" } catch { return false }
+    return readStorage(SEEN_LS_KEY[key]) === "true"
   }
 
   setSeen(key) {
-    try { localStorage.setItem(SEEN_LS_KEY[key], "true") } catch {}
+    writeStorage(SEEN_LS_KEY[key], "true")
   }
 
   clearAllSeen() {
-    HINT_KEYS.forEach((key) => {
-      try { localStorage.removeItem(SEEN_LS_KEY[key]) } catch {}
-    })
+    HINT_KEYS.forEach((key) => writeStorage(SEEN_LS_KEY[key], null))
   }
 }
