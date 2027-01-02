@@ -26,7 +26,7 @@ class EditorPasswordsController < ApplicationController
       return
     end
 
-    if current_editor.update(password: params[:new_password])
+    if current_editor.change_password(params[:new_password], keep_session: Current.editor_session)
       EditorMailer.password_changed(current_editor).deliver_later
       redirect_to editor_settings_path, notice: "Your password has been updated."
     else

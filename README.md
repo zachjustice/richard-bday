@@ -78,6 +78,22 @@ bundle exec rake editors:list
 bundle exec rake editors:delete[username]
 ```
 
+#### Editor password changes
+
+Each password change runs in a single database transaction with the
+credential clean-up below. If the new password is rejected, nothing changes.
+
+| Change path | Sessions | Pending reset links |
+| --- | --- | --- |
+| Reset link (`/editor/reset_password/:token`) | All of the editor's sessions are signed out | The used link and all other pending links are invalidated |
+| Settings page (current password required) | Other sessions are signed out; the current session stays signed in | All pending links are invalidated |
+
+A reset link works once. When it is submitted twice at the same time, only
+one submission changes the password and the other is told the link is invalid.
+A rejected password does not use up the link. Asking for a new link
+invalidates earlier links only after the new one is saved. If it can't be
+saved, the earlier link still works.
+
 ### Database Backup & Restore
 ```bash
 # Backup

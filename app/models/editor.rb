@@ -15,6 +15,24 @@ class Editor < ApplicationRecord
 
   before_validation :normalize_email
 
+  # Changes the password and retires credentials issued under the old one in a
+  # single transaction: every pending password reset request is invalidated and
+  # every editor session except +keep_session+ is deleted. Returns false (and
+  # leaves sessions and reset requests untouched) when the password is invalid.
+  def change_password(new_password, keep_session: nil)
+    self.password = new_password
+    transaction do
+      save!
+      editor_password_resets.where(used_at: nil).update_all(used_at: Time.current)
+      sessions = editor_sessions
+      sessions = sessions.where.not(id: keep_session.id) if keep_session
+      sessions.delete_all
+    end
+    true
+  rescue ActiveRecord::RecordInvalid
+    false
+  end
+
   private
 
   def normalize_email
