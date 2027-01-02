@@ -10,6 +10,8 @@ class EditorInvitationsController < ApplicationController
       redirect_to editor_login_path, alert: "This invitation has already been used."
     elsif @invitation.expired?
       redirect_to editor_login_path, alert: "This invitation has expired. Contact support@blanksies.net for a new one."
+    elsif !@invitation.valid_for_use?
+      redirect_to editor_login_path, alert: "Invalid invitation link."
     else
       @editor = Editor.new(email: @invitation.email)
     end

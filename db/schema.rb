@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2027_01_01_000001) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_01_000002) do
   create_table "answers", force: :cascade do |t|
     t.integer "user_id", null: false
     t.string "text", null: false
@@ -67,9 +67,11 @@ ActiveRecord::Schema[8.1].define(version: 2027_01_01_000001) do
     t.integer "editor_id"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "state", default: "pending", null: false
     t.index ["editor_id"], name: "index_editor_invitations_on_editor_id"
     t.index ["email"], name: "index_editor_invitations_on_email"
     t.index ["token_digest"], name: "index_editor_invitations_on_token_digest", unique: true
+    t.check_constraint "state IN ('sending', 'pending', 'superseded', 'accepted')", name: "editor_invitation_state"
   end
 
   create_table "editor_password_resets", force: :cascade do |t|

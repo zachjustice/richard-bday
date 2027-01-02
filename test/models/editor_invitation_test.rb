@@ -41,6 +41,7 @@ class EditorInvitationTest < ActiveSupport::TestCase
     assert_equal "invitee@example.com", result.invitation.email
     assert_equal result.invitation, EditorInvitation.find_by_token(result.token)
     assert result.invitation.reload.valid_for_use?
+    assert_equal "pending", result.invitation.state
   end
 
   test "failed delivery removes the new invitation and keeps the earlier pending one" do
@@ -75,9 +76,32 @@ class EditorInvitationTest < ActiveSupport::TestCase
 
     assert second.success?
     assert_not first.invitation.reload.valid_for_use?
-    assert first.invitation.expired?
+    assert_equal "superseded", first.invitation.state
     assert second.invitation.reload.valid_for_use?
     assert_equal [ second.invitation ], EditorInvitation.pending.where(email: "invitee@example.com").to_a
+  end
+
+  test "resend cannot activate a new link when the old link is accepted during delivery" do
+    first = EditorInvitation.invite(email: "invitee@example.com")
+    delivery = Object.new
+    delivery.define_singleton_method(:deliver_now) do
+      sending = EditorInvitation.where(email: "invitee@example.com").order(:id).last
+      raise "new invitation was activated before delivery" unless sending.state == "sending" && !sending.valid_for_use?
+      accepted = first.invitation.accept(username: "invitee", password: "securepassword123")
+      raise "old invitation was not accepted" unless accepted.persisted?
+    end
+
+    result = nil
+    EditorMailer.stub(:invitation, ->(*) { delivery }) do
+      result = EditorInvitation.invite(email: "invitee@example.com")
+    end
+
+    assert Editor.exists?(email: "invitee@example.com")
+    assert_not result.success?
+    assert_nil result.token
+    assert_not result.invitation.reload.valid_for_use?
+    assert_equal "superseded", result.invitation.state
+    assert_empty EditorInvitation.pending.where(email: "invitee@example.com")
   end
 
   test "resend does not touch accepted invitations for the same email" do
@@ -115,6 +139,11 @@ class EditorInvitationTest < ActiveSupport::TestCase
     invitation, _token = EditorInvitation.create_with_token(email: "edge@example.com")
 
     travel_to(invitation.expires_at - 1.second) { assert invitation.valid_for_use? }
+    travel_to(invitation.expires_at, with_usec: true) do
+      assert invitation.expired?
+      assert_not invitation.valid_for_use?
+      assert_not_includes EditorInvitation.pending, invitation
+    end
     travel_to(invitation.expires_at + 1.second) do
       assert invitation.expired?
       assert_not invitation.valid_for_use?
