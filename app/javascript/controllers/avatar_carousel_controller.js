@@ -46,7 +46,8 @@ export default class extends Controller {
     if (this.errorValue) {
       this.isFirstLoad = false
       this.updateIndicators()
-      this.updateVisualState(this.takenValue.includes(this.avatarsValue[this.indexValue]), false)
+      const avatar = this.avatarsValue[this.indexValue]
+      this.updateVisualState(this.takenValue.includes(avatar), avatar === this.currentValue)
       this.rejectSelection()
       return
     }

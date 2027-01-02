@@ -1,6 +1,9 @@
 <% taken_avatars = User.where(room_id: room.id).where.not(id: user.id).pluck(:avatar) %>
 <% available_avatars = User::AVATARS - taken_avatars %>
-<% current_index = User::AVATARS.index(user.avatar) || 0 %>
+<% contested = local_assigns[:contested] %>
+<%# After a lost reservation, land on the contested avatar so it shows as taken. %>
+<% shown_avatar = User::AVATARS.include?(contested) ? contested : user.avatar %>
+<% current_index = User::AVATARS.index(shown_avatar) || 0 %>
 <% just_selected = local_assigns[:just_selected] || false %>
 
 <div id="avatar-picker"
@@ -78,7 +81,7 @@
 
       <%# Main avatar display %>
       <div class="avatar-main-display">
-        <span class="avatar-emoji" data-avatar-carousel-target="display"><%= user.avatar %></span>
+        <span class="avatar-emoji" data-avatar-carousel-target="display"><%= shown_avatar %></span>
       </div>
 
       <%# Right side indicator - half visible %>
@@ -98,7 +101,7 @@
 
   <%# Hidden form for submission %>
   <%= form_with url: update_avatar_path, method: :patch, class: "mt-4 flex-shrink-0", data: { avatar_carousel_target: "form" } do %>
-    <%= hidden_field_tag :avatar, user.avatar %>
+    <%= hidden_field_tag :avatar, shown_avatar %>
 
     <div class="flex justify-center gap-3">
       <button type="submit"
