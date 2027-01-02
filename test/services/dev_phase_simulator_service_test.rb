@@ -647,4 +647,152 @@ class DevPhaseSimulatorServiceTest < ActiveSupport::TestCase
     assert data[:podium].any?, "podium should have at least one entry"
     assert data[:audience_favorite].present?, "audience_favorite should be set"
   end
+
+  # --- Issue #99: roster changes reconcile simulated phases ---
+
+  def simulate(status, players:, audience: 0)
+    DevPhaseSimulatorService.new(
+      room: @room, target_status: status, player_count: players, audience_count: audience
+    ).call
+  end
+
+  def assert_round_consistent(game_prompt)
+    player_ids = User.players.where(room: @room).pluck(:id).sort
+    audience_ids = User.audience.where(room: @room).pluck(:id).sort
+    answers = Answer.where(game_prompt_id: game_prompt.id)
+    assert_equal player_ids, answers.pluck(:user_id).sort, "one answer per current player"
+    assert_equal player_ids, Vote.by_players.where(game_prompt_id: game_prompt.id).distinct.pluck(:user_id).sort,
+      "every current player voted and nobody else"
+    assert_equal audience_ids, Vote.by_audience.where(game_prompt_id: game_prompt.id).distinct.pluck(:user_id).sort,
+      "every current audience member voted and nobody else"
+    Vote.by_players.where(game_prompt_id: game_prompt.id).includes(:answer).find_each do |vote|
+      assert_not_equal vote.user_id, vote.answer.user_id, "players never vote for themselves"
+    end
+
+    winners = answers.where(won: true).to_a
+    assert_equal 1, winners.size, "exactly one winner"
+    expected = RoundRanking.rank_answers(
+      answers.to_a, RoundRanking.points_by_answer(Vote.by_players.where(game_prompt_id: game_prompt.id))
+    ).first
+    assert_equal expected.id, winners.first.id, "winner matches the current ballots"
+  end
+
+  def snapshot(game_id)
+    {
+      game: @room.reload.current_game_id,
+      answers: Answer.where(game_id: game_id).order(:id).pluck(:id, :text, :won),
+      votes: Vote.where(game_id: game_id).order(:id).pluck(:id, :user_id, :answer_id, :rank),
+      statuses: User.where(room: @room).order(:id).pluck(:id, :status)
+    }
+  end
+
+  test "Results reconciles answers, ballots and winner when players are added" do
+    StoryPrompt.create!(story: @story, blank: @blank, prompt: @prompt)
+    @room.update!(status: RoomStatus::WaitingRoom, current_game: nil, voting_style: "ranked_top_3")
+
+    simulate(RoomStatus::Results, players: 2, audience: 1)
+    game_id = @room.reload.current_game_id
+
+    simulate(RoomStatus::Results, players: 5, audience: 3)
+
+    @room.reload
+    assert_equal game_id, @room.current_game_id
+    assert_equal 5, User.players.where(room: @room).count
+    assert_round_consistent(@room.current_game.current_game_prompt)
+    assert_equal [ UserStatus::Voted ], User.players.where(room: @room).pluck(:status).uniq
+  end
+
+  test "Results reconciles answers, ballots and winner when players are trimmed" do
+    StoryPrompt.create!(story: @story, blank: @blank, prompt: @prompt)
+    @room.update!(status: RoomStatus::WaitingRoom, current_game: nil)
+
+    simulate(RoomStatus::Results, players: 5, audience: 3)
+    simulate(RoomStatus::Results, players: 2, audience: 1)
+
+    @room.reload
+    assert_equal 2, User.players.where(room: @room).count
+    assert_round_consistent(@room.current_game.current_game_prompt)
+  end
+
+  test "Results rebuilds the round when a real player joins an existing simulation" do
+    StoryPrompt.create!(story: @story, blank: @blank, prompt: @prompt)
+    @room.update!(status: RoomStatus::WaitingRoom, current_game: nil)
+
+    simulate(RoomStatus::Results, players: 3, audience: 1)
+    late = User.create!(room: @room, name: "Latecomer", role: User::PLAYER, discord_id: "late-1")
+
+    DevPhaseSimulatorService.new(room: @room, target_status: RoomStatus::Results).call
+
+    game_prompt = @room.reload.current_game.current_game_prompt
+    assert Answer.exists?(game_prompt_id: game_prompt.id, user_id: late.id)
+    assert_round_consistent(game_prompt)
+  end
+
+  test "FinalResults reconciles every round when players change" do
+    setup_multi_prompt_story(num_blanks: 3)
+    @room.update!(status: RoomStatus::WaitingRoom, current_game: nil)
+
+    simulate(RoomStatus::FinalResults, players: 4, audience: 2)
+    simulate(RoomStatus::FinalResults, players: 2, audience: 2)
+    simulate(RoomStatus::FinalResults, players: 3, audience: 1)
+
+    game = @room.reload.current_game
+    GamePrompt.where(game_id: game.id).find_each { |gp| assert_round_consistent(gp) }
+    assert_equal RoomStatus::FinalResults, @room.status
+  end
+
+  test "Voting reconciles answers and drops stale ballots and winners when players change" do
+    StoryPrompt.create!(story: @story, blank: @blank, prompt: @prompt)
+    @room.update!(status: RoomStatus::WaitingRoom, current_game: nil)
+
+    simulate(RoomStatus::Results, players: 4, audience: 1)
+    simulate(RoomStatus::Voting, players: 2)
+
+    @room.reload
+    game_prompt = @room.current_game.current_game_prompt
+    assert_equal RoomStatus::Voting, @room.status
+    assert_equal User.players.where(room: @room).pluck(:id).sort,
+      Answer.where(game_prompt_id: game_prompt.id).pluck(:user_id).sort
+    assert_not Answer.exists?(game_prompt_id: game_prompt.id, won: true)
+    assert_not Vote.by_players.where(game_prompt_id: game_prompt.id).exists?
+    assert_equal [ UserStatus::Voting ], User.players.where(room: @room).pluck(:status).uniq
+  end
+
+  test "Answering marks newly added players as answering" do
+    StoryPrompt.create!(story: @story, blank: @blank, prompt: @prompt)
+    @room.update!(status: RoomStatus::WaitingRoom, current_game: nil)
+
+    simulate(RoomStatus::Answering, players: 2)
+    simulate(RoomStatus::Answering, players: 4)
+
+    assert_equal [ UserStatus::Answering ], User.players.where(room: @room).pluck(:status).uniq
+    assert_equal 4, User.players.where(room: @room).count
+  end
+
+  [
+    RoomStatus::Answering,
+    RoomStatus::Voting,
+    RoomStatus::Results,
+    RoomStatus::FinalResults,
+    RoomStatus::Credits
+  ].each do |status|
+    test "repeating a valid #{status} simulation is stable and starts no live timers" do
+      setup_multi_prompt_story(num_blanks: 2)
+      @room.update!(status: RoomStatus::WaitingRoom, current_game: nil, voting_style: "ranked_top_3")
+
+      timer_jobs = [ AnsweringTimesUpJob, VotingTimesUpJob, AnswerSubmittedJob, VoteSubmittedJob ]
+      assert_no_enqueued_jobs only: timer_jobs do
+        simulate(status, players: 4, audience: 2)
+      end
+      before = snapshot(@room.reload.current_game_id)
+
+      assert_no_enqueued_jobs only: timer_jobs do
+        2.times { simulate(status, players: 4, audience: 2) }
+      end
+
+      assert_equal before, snapshot(before[:game])
+      assert_nil @room.reload.current_game.next_game_phase_time
+      assert_equal status, @room.status
+    end
+  end
 end
