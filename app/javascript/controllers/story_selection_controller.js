@@ -22,33 +22,56 @@ export default class extends Controller {
     this.votingSectionExpanded = false
     this.filterTimeout = null
     this._transitionHandlers = new Map()
-    this.initializeVotingStyleSummary()
+    this._form = this.element.querySelector('form')
+    this._onSubmit = this.handleSubmit.bind(this)
+    this._form?.addEventListener('submit', this._onSubmit)
+    this.syncSummaries()
   }
 
   disconnect() {
     clearTimeout(this.filterTimeout)
+    this.filterTimeout = null
+    this._form?.removeEventListener('submit', this._onSubmit)
     this._transitionHandlers.forEach((handler, el) => el.removeEventListener('transitionend', handler))
     this._transitionHandlers.clear()
   }
 
-  initializeVotingStyleSummary() {
-    const checkedInput = this.element.querySelector('input[name="room[voting_style]"]:checked')
-    if (checkedInput) {
-      const label = checkedInput.closest('label')
-      const styleName = label?.dataset.votingStyleName || ''
-      this.selectedVotingStyleTarget.textContent = styleName
+  // Summaries are always derived from the checked inputs so they can never drift from
+  // the value that will actually be submitted (initial render, form restoration, rapid
+  // clicks and filtering all go through here).
+  syncSummaries() {
+    const story = this._checkedStory()
+    if (story) {
+      const label = story.closest('label')
+      const title = label?.dataset.storyTitle || ''
+      const author = label?.dataset.storyAuthor || ''
+      this.selectedStoryNameTarget.textContent = author ? `${title} by ${author}` : title
+    } else {
+      this.selectedStoryNameTarget.textContent = 'None'
     }
+
+    const style = this._checkedVotingStyle()
+    this.selectedVotingStyleTarget.textContent = style?.closest('label')?.dataset.votingStyleName || ''
   }
 
   filterStories(event) {
     clearTimeout(this.filterTimeout)
+    const value = event.target.value
     this.filterTimeout = setTimeout(() => {
-      this.performFilter(event.target.value)
+      this.filterTimeout = null
+      this.performFilter(value)
     }, 150)
   }
 
+  flushFilter() {
+    if (this.filterTimeout === null) return
+    clearTimeout(this.filterTimeout)
+    this.filterTimeout = null
+    this.performFilter(this.searchInputTarget.value)
+  }
+
   performFilter(value) {
-    const query = value.toLowerCase().trim()
+    const query = (value || '').toLowerCase().trim()
 
     let visibleCount = 0
     this.storyItemTargets.forEach(item => {
@@ -62,51 +85,74 @@ export default class extends Controller {
         genres.includes(query)
 
       item.classList.toggle('hidden', !matches)
-      if (matches) visibleCount++
+      if (matches) {
+        visibleCount++
+      } else {
+        // A story the host can no longer see must not stay selected, otherwise
+        // Start Game would launch a story that isn't on screen.
+        const input = item.querySelector('input[name="story"]')
+        if (input?.checked) input.checked = false
+      }
     })
 
     this.noResultsTarget.classList.toggle('hidden', visibleCount > 0)
+    this.syncSummaries()
   }
 
-  selectStory(event) {
-    const input = event.target
-    const label = input.closest('label')
-    const title = label.dataset.storyTitle || ''
-    const author = label.dataset.storyAuthor || ''
+  handleSubmit(event) {
+    this.flushFilter()
+    const story = this._checkedStory()
+    if (story && !story.closest('label')?.classList.contains('hidden')) return
 
-    if (input.dataset.wasChecked === 'true') {
-      this._setState({ story: false, voting: this.votingSectionExpanded })
+    if (story) story.checked = false
+    this.syncSummaries()
+    event.preventDefault()
+    event.stopImmediatePropagation?.()
+    this._setState({ story: true, voting: false })
+    this.searchInputTarget.focus?.()
+  }
+
+  // Bound to both the radio's change event and a click on its card. A click on the
+  // card of the already-checked story fires no change, so it collapses the section;
+  // any other click is left to the change event that follows label activation.
+  selectStory(event) {
+    const input = this._radioFor(event, 'story')
+    if (!input) return
+
+    if (event.type === 'click') {
+      if (input.checked) this._setState({ story: false, voting: this.votingSectionExpanded })
       return
     }
 
-    this.element.querySelectorAll('input[name="story"]').forEach(el => {
-      el.dataset.wasChecked = 'false'
-    })
-    input.dataset.wasChecked = 'true'
-
-    const summaryText = author ? `${title} by ${author}` : title
-    this.selectedStoryNameTarget.textContent = summaryText
-
-    this._setState({ story: false, voting: true })
+    this.syncSummaries()
+    if (input.checked) this._setState({ story: false, voting: true })
   }
 
   selectVotingStyle(event) {
-    const input = event.target
-    const label = input.closest('label')
-    const styleName = label.dataset.votingStyleName || ''
+    const input = this._radioFor(event, 'room[voting_style]')
+    if (!input) return
 
-    if (input.dataset.wasChecked === 'true') {
-      this._setState({ story: this.storySectionExpanded, voting: false })
+    if (event.type === 'click') {
+      if (input.checked) this._setState({ story: this.storySectionExpanded, voting: false })
       return
     }
 
-    this.element.querySelectorAll('input[name="room[voting_style]"]').forEach(el => {
-      el.dataset.wasChecked = 'false'
-    })
-    input.dataset.wasChecked = 'true'
+    this.syncSummaries()
+    if (input.checked) this._setState({ story: this.storySectionExpanded, voting: false })
+  }
 
-    this.selectedVotingStyleTarget.textContent = styleName
-    this._setState({ story: this.storySectionExpanded, voting: false })
+  _radioFor(event, name) {
+    const target = event.target
+    if (target?.matches?.(`input[name="${name}"]`)) return target
+    return target?.closest?.('label')?.querySelector(`input[name="${name}"]`) || null
+  }
+
+  _checkedStory() {
+    return this.element.querySelector('input[name="story"]:checked')
+  }
+
+  _checkedVotingStyle() {
+    return this.element.querySelector('input[name="room[voting_style]"]:checked')
   }
 
   toggleStorySection() {
