@@ -43,7 +43,7 @@ class BlanksController < ApplicationController
           render turbo_stream: turbo_stream.replace(
             "blank-modal-form",
             partial: "blanks/form",
-            locals: { story: @story, blank: @blank }
+            locals: { story: @story, blank: @blank, **submitted_prompt_choices }
           )
         end
         format.html { render "stories/edit", status: :unprocessable_entity }
@@ -114,7 +114,7 @@ class BlanksController < ApplicationController
           render turbo_stream: turbo_stream.replace(
             "blank-modal-form",
             partial: "blanks/form",
-            locals: { story: @story, blank: @blank }
+            locals: { story: @story, blank: @blank, **submitted_prompt_choices }
           )
         end
         format.html { render "stories/edit", status: :unprocessable_entity }
@@ -144,6 +144,14 @@ class BlanksController < ApplicationController
 
   def blank_params
     params.require(:blank).permit(:tags)
+  end
+
+  # The prompt choices from a failed save, so the re-rendered form keeps them.
+  def submitted_prompt_choices
+    {
+      selected_prompt_ids: Array(blank_with_prompts_params[:existing_prompt_ids]),
+      new_prompt_descriptions: Array(blank_with_prompts_params[:new_prompts]).map { |prompt| prompt[:description] }
+    }
   end
 
   def blank_with_prompts_params

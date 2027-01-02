@@ -8,23 +8,29 @@ export const FocusTrap = {
     this.boundTrapFocus = this.trapFocus.bind(this)
   },
 
-  activateFocusTrap() {
+  // initialFocus: optional element to focus instead of the first focusable one
+  activateFocusTrap(initialFocus = null) {
     this.previouslyFocusedElement = document.activeElement
     this.focusTrapModal.addEventListener("keydown", this.boundTrapFocus)
 
-    // Focus first focusable element after a short delay
-    const focusable = this.getFocusableElements()
-    if (focusable.length) {
-      setTimeout(() => focusable[0].focus(), 100)
-    }
+    // Focus after a short delay, unless the modal closes first
+    clearTimeout(this.focusTrapTimer)
+    this.focusTrapTimer = setTimeout(() => {
+      const target = initialFocus && initialFocus.isConnected ? initialFocus : this.getFocusableElements()[0]
+      if (target) target.focus()
+    }, 100)
   },
 
   deactivateFocusTrap() {
+    clearTimeout(this.focusTrapTimer)
     if (this.focusTrapModal) {
       this.focusTrapModal.removeEventListener("keydown", this.boundTrapFocus)
     }
-    if (this.previouslyFocusedElement && typeof this.previouslyFocusedElement.focus === "function") {
-      this.previouslyFocusedElement.focus()
+    const previous = this.previouslyFocusedElement
+    this.previouslyFocusedElement = null
+    // The opener may have been replaced (e.g. a re-rendered blank row)
+    if (previous && previous.isConnected !== false && typeof previous.focus === "function") {
+      previous.focus()
     }
   },
 

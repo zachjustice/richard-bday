@@ -5,6 +5,7 @@ import "@rails/request.js"
 import "controllers"
 import $ from 'jquery';
 import { visitPhase } from "lib/navigate_dedupe"
+import { requestModal } from "lib/modal_stream"
 
 // export for others scripts to use
 window.$ = $;
@@ -16,19 +17,9 @@ Turbo.StreamActions.navigate = function () {
 
 // Register custom Turbo Stream actions for modal
 Turbo.StreamActions.close_modal = function () {
-  const modalElement = document.querySelector(`#${this.target}`)
-  if (modalElement) {
-    modalElement.classList.add("hidden")
-  }
+  requestModal(document.getElementById(this.target), "close")
 }
 
 Turbo.StreamActions.open_modal = function () {
-  const modalElement = document.querySelector(`#${this.target}`)
-  if (modalElement) {
-    modalElement.classList.remove("hidden")
-    const firstInput = modalElement.querySelector("input[type='text']")
-    if (firstInput) {
-      setTimeout(() => firstInput.focus(), 100)
-    }
-  }
+  requestModal(document.getElementById(this.target), "open")
 }
