@@ -155,4 +155,18 @@ class StoryBlanksUpdateServiceTest < ActiveSupport::TestCase
     assert_equal original_tags, @blank.reload.tags, "Tags should have rolled back"
     assert_equal sp_count_before, StoryPrompt.where(story: @story, blank: @blank).count
   end
+
+  test "reports existing prompt ids that no longer resolve and keeps the current links" do
+    params = {
+      tags: "noun",
+      existing_prompt_ids: [ @existing_prompt.id.to_s, "999999999" ],
+      new_prompts: []
+    }
+
+    result = StoryBlanksUpdateService.new(story: @story, blank: @blank, params: params, creator: @editor).call
+
+    assert_not result.success
+    assert_includes result.errors.join, "Prompt not found: 999999999"
+    assert_equal [ @existing_prompt.id ], @blank.story_prompts.pluck(:prompt_id)
+  end
 end

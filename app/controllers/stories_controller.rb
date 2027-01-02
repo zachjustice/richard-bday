@@ -88,7 +88,11 @@ class StoriesController < ApplicationController
   def destroy
     return if performed?
 
-    @story.destroy
+    unless @story.destroy
+      return redirect_to story_path(@story),
+        alert: "This story can't be deleted because it has been played in a game."
+    end
+
     redirect_to stories_path, notice: "Story deleted successfully"
   end
 

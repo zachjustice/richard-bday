@@ -50,6 +50,22 @@ class StoryBlanksService
         @errors << "New prompt #{index + 1} description can't be blank"
       end
     end
+
+    validate_existing_prompts_resolve
+  end
+
+  # Every submitted prompt id must resolve to a prompt; otherwise the blank
+  # would be saved with fewer prompts than the editor chose.
+  def validate_existing_prompts_resolve
+    requested = @existing_prompt_ids.map(&:to_s).uniq
+    return if requested.empty?
+
+    found = Prompt.where(id: requested).pluck(:id).map(&:to_s)
+    missing = requested - found
+    return if missing.empty?
+
+    @errors << "#{missing.size == 1 ? 'Prompt' : 'Prompts'} not found: #{missing.join(', ')}. " \
+               "#{missing.size == 1 ? 'It' : 'They'} may have been deleted; reload and choose again."
   end
 
   def create_blank
@@ -73,7 +89,7 @@ class StoryBlanksService
   def find_existing_prompts
     return [] if @existing_prompt_ids.empty?
 
-    Prompt.where(id: @existing_prompt_ids)
+    Prompt.where(id: @existing_prompt_ids.uniq).to_a
   end
 
   def create_story_prompts(blank, prompts)

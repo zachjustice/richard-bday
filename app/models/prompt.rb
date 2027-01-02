@@ -3,7 +3,10 @@ class Prompt < ApplicationRecord
   include SlurFilterable
 
   belongs_to :creator, class_name: "Editor"
-  has_many :game_prompts, dependent: :destroy
+  # A prompt that has been dealt into a game is part of that game's rounds
+  # and final story; deleting it would drop a round from a live game or break
+  # a finished one, so the delete is refused instead.
+  has_many :game_prompts, dependent: :restrict_with_error
   has_many :story_prompts, dependent: :destroy
 
   validates :description, presence: true, uniqueness: true

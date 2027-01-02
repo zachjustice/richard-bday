@@ -125,7 +125,12 @@ class BlanksController < ApplicationController
   def destroy
     @story = Story.find(params[:story_id])
     @blank = @story.blanks.find(params[:id])
-    @blank.destroy
+    unless @blank.destroy
+      return report_blocked_delete(
+        "This blank can't be deleted because it has been used in a game.",
+        fallback_path: edit_story_path(@story)
+      )
+    end
 
     respond_to do |format|
       format.turbo_stream do

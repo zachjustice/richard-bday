@@ -88,4 +88,13 @@ class StoryTest < ActiveSupport::TestCase
     assert_includes story.genres, genre1
     assert_includes story.genres, genre2
   end
+
+  test "a played story cannot be destroyed" do
+    story = games(:one).story
+
+    assert_not story.destroy
+    assert Story.exists?(story.id)
+    assert_equal story.blanks.count, Blank.where(story_id: story.id).count
+    assert Blank.where(story_id: story.id).exists?
+  end
 end

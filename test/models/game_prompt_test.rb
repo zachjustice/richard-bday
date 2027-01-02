@@ -92,4 +92,12 @@ class GamePromptTest < ActiveSupport::TestCase
     assert_respond_to @game_prompt, :order
     assert_equal 0, @game_prompt.order
   end
+
+  test "rejects a blank from a different story than the game" do
+    game = Game.create!(room: rooms(:one), story: stories(:one))
+    game_prompt = GamePrompt.new(game: game, prompt: prompts(:three), blank: blanks(:three), order: 0)
+
+    assert_not game_prompt.valid?
+    assert_includes game_prompt.errors[:blank], "does not belong to the game's story"
+  end
 end

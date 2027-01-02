@@ -19,4 +19,11 @@ class BlankTest < ActiveSupport::TestCase
     blank.tags = "noun"
     assert_equal %w[noun], blank.tags_array
   end
+
+  test "a blank used by a game cannot be destroyed" do
+    blank = game_prompts(:one).blank
+
+    assert_not blank.destroy
+    assert Blank.exists?(blank.id)
+  end
 end

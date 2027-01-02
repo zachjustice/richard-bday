@@ -85,7 +85,12 @@ class PromptsController < ApplicationController
   def destroy_prompt
     return if performed?
 
-    @prompt.destroy
+    unless @prompt.destroy
+      return report_blocked_delete(
+        "This prompt can't be deleted because it has been used in a game.",
+        fallback_path: prompts_index_path
+      )
+    end
 
     respond_to do |format|
       format.turbo_stream do

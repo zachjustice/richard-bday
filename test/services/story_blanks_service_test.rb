@@ -138,4 +138,18 @@ class StoryBlanksServiceTest < ActiveSupport::TestCase
     assert_equal blank_count_before, Blank.count
     assert_equal story_prompt_count_before, StoryPrompt.count
   end
+
+  test "reports existing prompt ids that no longer resolve" do
+    params = {
+      tags: "noun",
+      existing_prompt_ids: [ "999999999" ],
+      new_prompts: [ { description: "SBS survivor #{@suffix}" } ]
+    }
+
+    assert_no_difference([ "Blank.count", "Prompt.count", "StoryPrompt.count" ]) do
+      result = StoryBlanksService.new(story: @story, params: params, creator: @editor).call
+      assert_not result.success
+      assert_includes result.errors.join, "Prompt not found: 999999999"
+    end
+  end
 end

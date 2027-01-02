@@ -64,4 +64,13 @@ class PromptTest < ActiveSupport::TestCase
     prompt = Prompt.new(description: "Test", tags: "one,,two,")
     assert_equal [ "one", "two" ], prompt.tags_array
   end
+
+  test "a prompt dealt into a game cannot be destroyed" do
+    prompt = game_prompts(:one).prompt
+
+    assert_not prompt.destroy
+    assert Prompt.exists?(prompt.id)
+    assert StoryPrompt.exists?(prompt_id: prompt.id)
+    assert GamePrompt.exists?(prompt_id: prompt.id)
+  end
 end

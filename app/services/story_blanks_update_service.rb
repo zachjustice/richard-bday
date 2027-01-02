@@ -22,7 +22,7 @@ class StoryBlanksUpdateService
     ActiveRecord::Base.transaction do
       update_blank_tags
       new_prompt_records = create_new_prompts
-      all_prompt_ids = @existing_prompt_ids + new_prompt_records.map(&:id)
+      all_prompt_ids = (@existing_prompt_ids + new_prompt_records.map(&:id)).uniq
       sync_story_prompts(all_prompt_ids)
     end
 
@@ -49,6 +49,22 @@ class StoryBlanksUpdateService
         @errors << "New prompt #{index + 1} description can't be blank"
       end
     end
+
+    validate_existing_prompts_resolve
+  end
+
+  # Every submitted prompt id must resolve to a prompt; otherwise the blank
+  # would be saved with fewer prompts than the editor chose.
+  def validate_existing_prompts_resolve
+    requested = @existing_prompt_ids.map(&:to_s).uniq
+    return if requested.empty?
+
+    found = Prompt.where(id: requested).pluck(:id).map(&:to_s)
+    missing = requested - found
+    return if missing.empty?
+
+    @errors << "#{missing.size == 1 ? 'Prompt' : 'Prompts'} not found: #{missing.join(', ')}. " \
+               "#{missing.size == 1 ? 'It' : 'They'} may have been deleted; reload and choose again."
   end
 
   def update_blank_tags

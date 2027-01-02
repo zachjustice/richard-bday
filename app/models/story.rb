@@ -7,11 +7,14 @@ class Story < ApplicationRecord
   validates_slur_free :title, :original_text, :text
 
   belongs_to :author, class_name: "Editor", optional: true
+  has_one :game
+  # Played stories back their games' rounds and final stories. The restriction
+  # is declared before the dependent blanks/prompts so it is checked first.
+  has_many :games, dependent: :restrict_with_error
   has_many :story_prompts, dependent: :destroy
   has_many :blanks, dependent: :destroy
   has_many :story_genres, dependent: :destroy
   has_many :genres, through: :story_genres
-  has_one :game
 
   scope :published, -> { where(published: true) }
   scope :owned_by, ->(editor) { where(author: editor) }
