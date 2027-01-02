@@ -1,5 +1,8 @@
 <%# app/views/blanks/_form.html.erb %>
 <% edit_mode = blank.persisted? %>
+<%# After a failed save, keep what the editor submitted rather than what is stored. %>
+<% selected_prompt_ids = local_assigns.key?(:selected_prompt_ids) ? Array(selected_prompt_ids).map(&:to_s).reject(&:blank?).uniq : blank.prompts.pluck(:id).map(&:to_s) %>
+<% new_prompt_descriptions = Array(local_assigns[:new_prompt_descriptions]).map(&:to_s).reject(&:blank?) %>
 
 <%= form_with model: blank,
     id: "blank-modal-form",
@@ -11,7 +14,7 @@
       blank_form_story_id_value: story.id,
       blank_form_blank_id_value: blank.id,
       blank_form_edit_mode_value: edit_mode,
-      blank_form_existing_prompt_ids_value: blank.prompts.pluck(:id).to_json
+      blank_form_existing_prompt_ids_value: selected_prompt_ids.to_json
     } do |form| %>
 
   <%= render "blanks/form_errors", blank: blank %>
@@ -40,6 +43,17 @@
     <div class="prompts-checklist" data-blank-form-target="promptsList">
       <p class="text-ink/60 text-sm italic m-1">Enter tags above to see matching prompts</p>
     </div>
+
+    <%# Chosen prompts the current tags hide; submitted so they survive save. %>
+    <div data-blank-form-target="hiddenSelections">
+      <% selected_prompt_ids.each do |prompt_id| %>
+        <input type="hidden" name="blank[existing_prompt_ids][]" value="<%= prompt_id %>">
+      <% end %>
+    </div>
+    <p class="text-sm text-ink/60 italic mt-2 mb-0"
+       data-blank-form-target="hiddenSelectionsNotice"
+       aria-live="polite"
+       hidden></p>
   </div>
 
   <!-- New Prompts Creation -->
@@ -49,6 +63,21 @@
 
     <div class="flex flex-col gap-3 mb-3" data-blank-form-target="newPromptsList">
       <!-- Dynamic prompt fields added here -->
+      <% new_prompt_descriptions.each do |description| %>
+        <div class="new-prompt-field" data-blank-form-target="newPromptField">
+          <textarea name="blank[new_prompts][][description]"
+                    class="story-form-textarea"
+                    rows="2"
+                    placeholder="What is a funny animal?"
+                    data-blank-form-target="newPromptInput"
+                    data-action="input->blank-form#validateSelection"><%= description %></textarea>
+          <button type="button"
+                  class="btn-icon remove-prompt"
+                  data-action="click->blank-form#removeNewPromptField">
+            🗑️
+          </button>
+        </div>
+      <% end %>
     </div>
 
     <button type="button"

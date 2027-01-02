@@ -1,4 +1,7 @@
 import { Controller } from "@hotwired/stimulus"
+import { PromptSelection, PromptSearch, parseTags, matchPrompts } from "lib/prompt_selection"
+
+const EXISTING_PROMPT_FIELD = "blank[existing_prompt_ids][]"
 
 export default class extends Controller {
   static targets = [
@@ -9,7 +12,9 @@ export default class extends Controller {
     "newPromptField",
     "newPromptInput",
     "submitButton",
-    "validationHint"
+    "validationHint",
+    "hiddenSelections",
+    "hiddenSelectionsNotice"
   ]
 
   static values = {
@@ -21,109 +26,152 @@ export default class extends Controller {
 
   connect() {
     this.promptsCache = null
+    this.promptsRequest = null
     this.filterDebounceTimer = null
-
-    // If edit mode and tags exist, trigger initial filter
-    if (this.editModeValue && this.tagsInputTarget.value.trim().length > 0) {
-      this.filterPrompts()
-    }
-
     this.hasAttemptedSubmit = false
+    this.search = new PromptSearch()
+    // existingPromptIds holds the saved prompts, or the ids submitted on a
+    // failed save, so a retry starts with the same choices.
+    this.selection = new PromptSelection(this.existingPromptIdsValue || [])
+    this.syncHiddenSelections()
+
+    if (this.tagsInputTarget.value.trim().length > 0) {
+      this.runFilter()
+    }
+  }
+
+  disconnect() {
+    clearTimeout(this.filterDebounceTimer)
+    this.search.cancel()
   }
 
   submitForm(event) {
     this.hasAttemptedSubmit = true
+    this.syncHiddenSelections()
     if (!this.validateSelection()) {
       event.preventDefault()
     }
   }
 
-  filterPrompts(event) {
+  filterPrompts() {
     clearTimeout(this.filterDebounceTimer)
+    // Anything still in flight belongs to older tags.
+    this.search.cancel()
+    this.filterDebounceTimer = setTimeout(() => this.runFilter(), 300)
+  }
 
-    this.filterDebounceTimer = setTimeout(() => {
-      const tags = this.tagsInputTarget.value
-        .split(',')
-        .map(t => t.trim().toLowerCase())
-        .filter(t => t.length > 0)
-
-      if (tags.length === 0) {
-        this.showEmptyPromptsMessage()
-        return
-      }
-
-      this.fetchAndFilterPrompts(tags)
-    }, 300)
+  runFilter() {
+    const tags = parseTags(this.tagsInputTarget.value)
+    if (tags.length === 0) {
+      this.search.cancel()
+      this.showEmptyPromptsMessage()
+      return
+    }
+    return this.fetchAndFilterPrompts(tags)
   }
 
   async fetchAndFilterPrompts(tags) {
+    const token = this.search.begin()
     try {
-      if (!this.promptsCache) {
-        const response = await fetch(`/stories/${this.storyIdValue}/prompts`)
-        this.promptsCache = await response.json()
-      }
+      const prompts = await this.loadPrompts()
+      if (!this.search.isCurrent(token)) return
 
-      let matchingPrompts = this.promptsCache.filter(prompt => {
-        const promptTags = prompt.tags.split(',').map(t => t.trim().toLowerCase())
-        return promptTags.some(pt => tags.includes(pt))
-      })
-
-      matchingPrompts = matchingPrompts.sort((a, b)=> {
-        return b.tags.split(',').filter(t => tags.includes(t)).length
-        - a.tags.split(',').filter(t => tags.includes(t)).length;
-      })
-
+      const matchingPrompts = matchPrompts(prompts, tags)
       this.renderPromptsList(matchingPrompts)
       this.updatePromptCount(matchingPrompts.length)
     } catch (error) {
-      console.error('Failed to fetch prompts:', error)
+      if (!this.search.isCurrent(token)) return
+      console.error("Failed to fetch prompts:", error)
       this.showErrorMessage()
     }
+  }
+
+  // Share one request between overlapping searches; a failed request is not
+  // cached so the next search retries it.
+  loadPrompts() {
+    if (this.promptsCache) return Promise.resolve(this.promptsCache)
+    if (!this.promptsRequest) {
+      this.promptsRequest = fetch(`/stories/${this.storyIdValue}/prompts`, {
+        headers: { Accept: "application/json" }
+      })
+        .then(response => {
+          if (!response.ok) throw new Error(`Prompt request failed with status ${response.status}`)
+          return response.json()
+        })
+        .then(prompts => {
+          this.promptsCache = prompts
+          return prompts
+        })
+        .finally(() => {
+          this.promptsRequest = null
+        })
+    }
+    return this.promptsRequest
   }
 
   renderPromptsList(prompts) {
     if (prompts.length === 0) {
       this.promptsListTarget.innerHTML =
         '<p class="text-secondary">No matching prompts found. Create new ones below!</p>'
-      return
+    } else {
+      this.promptsListTarget.innerHTML = prompts.map(prompt => this.promptCheckboxTemplate(prompt)).join("")
     }
-
-    const html = prompts.map(prompt => this.promptCheckboxTemplate(prompt)).join('')
-    this.promptsListTarget.innerHTML = html
-
-    // Pre-check existing prompts if in edit mode
-    if (this.editModeValue && this.hasExistingPromptIdsValue) {
-      this.preCheckExistingPrompts()
-    }
-  }
-
-  preCheckExistingPrompts() {
-    const existingIds = this.existingPromptIdsValue || []
-    existingIds.forEach(id => {
-      const checkbox = this.element.querySelector(
-        `input[name="blank[existing_prompt_ids][]"][value="${id}"]`
-      )
-      if (checkbox) {
-        checkbox.checked = true
-      }
-    })
+    this.syncHiddenSelections()
     this.validateSelection()
   }
 
-  promptCheckboxTemplate(prompt) {
-    const tags = prompt.tags.split(',').map(t =>
-      `<span class="tag">${t.trim()}</span>`
-    ).join('')
+  togglePrompt(event) {
+    this.selection.set(event.target.value, event.target.checked)
+    this.syncHiddenSelections()
+    this.validateSelection()
+  }
 
-    const usageText = prompt.usage_count ? ` (Used in ${prompt.usage_count} ${prompt.usage_count === 1 ? 'story' : 'stories'})` : ''
+  visiblePromptCheckboxes() {
+    return Array.from(this.promptsListTarget.querySelectorAll(`input[type="checkbox"][name="${EXISTING_PROMPT_FIELD}"]`))
+  }
+
+  // Selections hidden by the current filter are submitted through hidden
+  // inputs; visible ones through their checkboxes, so nothing is sent twice.
+  syncHiddenSelections() {
+    if (!this.hasHiddenSelectionsTarget) return
+
+    const visibleIds = this.visiblePromptCheckboxes().map(checkbox => {
+      checkbox.checked = this.selection.has(checkbox.value)
+      return checkbox.value
+    })
+    const hiddenIds = this.selection.hiddenIds(visibleIds)
+
+    this.hiddenSelectionsTarget.replaceChildren(...hiddenIds.map(id => {
+      const input = document.createElement("input")
+      input.type = "hidden"
+      input.name = EXISTING_PROMPT_FIELD
+      input.value = id
+      return input
+    }))
+
+    if (this.hasHiddenSelectionsNoticeTarget) {
+      const count = hiddenIds.length
+      this.hiddenSelectionsNoticeTarget.hidden = count === 0
+      this.hiddenSelectionsNoticeTarget.textContent = count === 0 ? "" :
+        `${count} selected ${count === 1 ? "prompt is" : "prompts are"} hidden by the current tags and will still be saved.`
+    }
+  }
+
+  promptCheckboxTemplate(prompt) {
+    const tags = prompt.tags.split(",").map(t =>
+      `<span class="tag">${this.escapeHtml(t.trim())}</span>`
+    ).join("")
+
+    const usageText = prompt.usage_count ? ` (Used in ${prompt.usage_count} ${prompt.usage_count === 1 ? "story" : "stories"})` : ""
+    const checked = this.selection.has(prompt.id) ? " checked" : ""
 
     return `
       <label class="prompt-checkbox">
         <input type="checkbox"
-               name="blank[existing_prompt_ids][]"
-               value="${prompt.id}"
-               class="form-checkbox"
-               data-action="change->blank-form#validateSelection">
+               name="${EXISTING_PROMPT_FIELD}"
+               value="${this.escapeHtml(String(prompt.id))}"
+               class="form-checkbox"${checked}
+               data-action="change->blank-form#togglePrompt">
         <span class="prompt-checkbox-label">
           ${this.escapeHtml(prompt.description)}${usageText}
           <span class="prompt-checkbox-tags">${tags}</span>
@@ -146,6 +194,7 @@ export default class extends Controller {
     this.promptsListTarget.innerHTML =
       '<p class="text-secondary">Enter tags above to see matching prompts</p>'
     this.updatePromptCount(0)
+    this.syncHiddenSelections()
   }
 
   addNewPromptField(event) {
@@ -181,9 +230,7 @@ export default class extends Controller {
   }
 
   validateSelection() {
-    const hasExistingSelected = this.element.querySelectorAll(
-      'input[name="blank[existing_prompt_ids][]"]:checked'
-    ).length > 0
+    const hasExistingSelected = this.selection.size > 0
     const hasNewPrompts = Array.from(this.element.querySelectorAll('.story-form-textarea')).some(input => input.value.trim().length > 0)
 
     const isValid = hasExistingSelected || hasNewPrompts
@@ -197,6 +244,7 @@ export default class extends Controller {
 
   showErrorMessage() {
     this.promptsListTarget.innerHTML =
-      '<p class="text-error">Failed to load prompts. Please refresh the page.</p>'
+      '<p class="text-error">Failed to load prompts. Edit the tags to try again.</p>'
+    this.syncHiddenSelections()
   }
 }

@@ -135,8 +135,8 @@ class StoryEditingTest < ApplicationSystemTestCase
 
     assert_text "Successfully created Blank", wait: 5
 
-    # Modal closed via custom Turbo Stream close_modal action (adds hidden class, not aria-hidden)
-    assert_selector "#blank-editor-modal.hidden", visible: :all
+    # Modal closed via custom Turbo Stream close_modal action, synced through the controller
+    assert_selector "#blank-editor-modal.hidden[aria-hidden='true']", visible: :all
   end
 
   test "create blank with new prompt" do
@@ -177,6 +177,104 @@ class StoryEditingTest < ApplicationSystemTestCase
     assert_selector "#blank-modal-title", text: "Edit Blank #{@blank_one.id}", wait: 5
     assert_no_selector "#blank-editor-modal.hidden", visible: :all
     assert_field "Tags (comma-separated)", with: @blank_one.tags
+  end
+
+  test "selections hidden by the tag filter survive save" do
+    visit edit_story_path(@story)
+
+    within "#blank_#{@blank_one.id}" do
+      find("button[title='Edit']").click
+    end
+    assert_selector "#blank-modal-title", text: "Edit Blank #{@blank_one.id}", wait: 5
+    assert_selector ".prompt-checkbox input[value='#{@prompt_one.id}']:checked", wait: 5
+
+    place = prompts(:three)
+    fill_in "Tags (comma-separated)", with: "place"
+    find(".prompt-checkbox input[value='#{place.id}']", wait: 5).check
+    assert_no_selector ".prompt-checkbox input[value='#{@prompt_one.id}']"
+    assert_text "1 selected prompt is hidden by the current tags and will still be saved."
+
+    # Filter the new choice out of view too
+    fill_in "Tags (comma-separated)", with: "adjective"
+    assert_selector ".prompt-checkbox input[value='#{prompts(:two).id}']", wait: 5
+    assert_text "2 selected prompts are hidden"
+
+    click_button "Update Blank"
+    assert_text "Successfully updated Blank", wait: 5
+
+    assert_equal [ @prompt_one.id, place.id ].sort, @blank_one.reload.prompts.pluck(:id).sort
+  end
+
+  test "a slow prompt search cannot replace the current results" do
+    visit edit_story_path(@story)
+    click_button "+ Add Blank"
+    wait_for_page_ready(controller: "blank-form")
+
+    # Hold only the first prompt list request until released; later ones pass through
+    page.execute_script(<<~JS)
+      window.__promptFetches = 0;
+      window.__slowSearchSettled = false;
+      var originalFetch = window.fetch;
+      window.fetch = function(url, options) {
+        if (String(url).endsWith("/prompts")) {
+          window.__promptFetches += 1;
+          if (window.__promptFetches === 1) {
+            return new Promise(function(resolve) {
+              window.__releasePrompts = function() {
+                resolve(originalFetch(url, options).then(function(response) {
+                  setTimeout(function() { window.__slowSearchSettled = true; }, 300);
+                  return response;
+                }));
+              };
+            });
+          }
+        }
+        return originalFetch(url, options);
+      };
+    JS
+
+    fill_in "Tags (comma-separated)", with: "adjective"
+    Timeout.timeout(5) { sleep 0.05 until page.evaluate_script("window.__promptFetches") == 1 }
+
+    fill_in "Tags (comma-separated)", with: "place"
+    sleep 0.5 # past the debounce, while the first request is still held
+    page.execute_script("window.__releasePrompts()")
+    Timeout.timeout(5) { sleep 0.05 until page.evaluate_script("window.__slowSearchSettled") }
+
+    assert_selector ".prompt-checkbox", text: "Name a place", wait: 5
+    assert_no_selector ".prompt-checkbox", text: "Give me an adjective"
+    assert_text "(1 matching)"
+  end
+
+  test "stream-opened edit modal syncs visibility, Escape and focus" do
+    visit edit_story_path(@story)
+
+    within "#blank_#{@blank_one.id}" do
+      find("button[title='Edit']").click
+    end
+
+    assert_selector "#blank-editor-modal[aria-hidden='false']:not(.hidden)", wait: 5
+    assert_selector "#blank-modal-title", text: "Edit Blank #{@blank_one.id}"
+    Timeout.timeout(5) do
+      sleep 0.05 until page.evaluate_script("document.activeElement && document.activeElement.name") == "blank[tags]"
+    end
+
+    page.execute_script("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))")
+    assert_selector "#blank-editor-modal.hidden[aria-hidden='true']", visible: :all, wait: 2
+
+    # Reopen and save; the stream close leaves the modal fully closed
+    within "#blank_#{@blank_one.id}" do
+      find("button[title='Edit']").click
+    end
+    assert_selector "#blank-editor-modal[aria-hidden='false']:not(.hidden)", wait: 5
+    assert_selector ".prompt-checkbox input[value='#{@prompt_one.id}']:checked", wait: 5
+    click_button "Update Blank"
+    assert_text "Successfully updated Blank", wait: 5
+    assert_selector "#blank-editor-modal.hidden[aria-hidden='true']", visible: :all
+
+    # Escape after a stream close is a no-op rather than a stale handler
+    page.execute_script("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))")
+    assert_selector "#blank-editor-modal.hidden[aria-hidden='true']", visible: :all
   end
 
   test "delete blank removes it from list" do
