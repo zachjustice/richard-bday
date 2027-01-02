@@ -32,6 +32,8 @@ class DevPhaseSimulatorService
     @target_status = target_status
     @player_count = player_count
     @audience_count = audience_count
+    @removed_answer_prompt_ids = Set.new
+    @removed_player_vote_prompt_ids = Set.new
   end
 
   def call
@@ -139,10 +141,11 @@ class DevPhaseSimulatorService
 
     game = @room.current_game
     game_prompt = game.current_game_prompt
-    # Voting has no winner yet. Ballots survive a repeat only while the
-    # answers they were cast on still match the roster.
+    # Voting has no winner yet. Keep complete submitted ballots and remove
+    # entire incomplete ballots so those players can submit again.
     Answer.where(game_prompt_id: game_prompt.id, won: true).update_all(won: nil)
-    Vote.where(game_prompt_id: game_prompt.id).delete_all if reconcile_answers(game, game_prompt)
+    reconcile_answers(game, game_prompt)
+    reconcile_player_ballots(game, game_prompt, seed_missing: false)
     remove_votes_from_outsiders(game_prompt)
 
     answers = Answer.where(game_prompt_id: game_prompt.id, game_id: game.id).to_a
@@ -204,27 +207,36 @@ class DevPhaseSimulatorService
     votes.by_audience.where.not(user_id: User.audience.where(room: @room).select(:id)).delete_all
   end
 
-  # Brings one round's answers, votes and winner in line with the current
-  # roster. Leaves a consistent round untouched so repeat calls are stable.
+  # Reconcile each ballot independently so audience changes and missing
+  # voters do not erase valid player submissions.
   def reconcile_round(game, game_prompt)
     answers_changed = reconcile_answers(game, game_prompt)
-    if answers_changed || !round_results_consistent?(game, game_prompt)
-      reset_prompt_fixtures(game_prompt, keep_answers: true)
-      seed_player_votes(game, game_prompt)
-      seed_audience_votes(game, game_prompt)
+    answers_changed ||= @removed_answer_prompt_ids.include?(game_prompt.id)
+    ensure_default_winner(game, game_prompt)
+    player_votes_changed = reconcile_player_ballots(game, game_prompt, seed_missing: true)
+    player_votes_changed ||= @removed_player_vote_prompt_ids.include?(game_prompt.id)
+    reconcile_audience_ballots(game, game_prompt)
+
+    if answers_changed || player_votes_changed
+      Answer.where(game_prompt_id: game_prompt.id, won: true).update_all(won: nil)
     end
-    SelectWinnerService.new(game_prompt, @room).call
+    if answers_changed || player_votes_changed || !Answer.exists?(game_prompt_id: game_prompt.id, won: true)
+      SelectWinnerService.new(game_prompt, @room).call
+    end
   end
 
-  # One answer per current player, none from anyone else. Returns true when
-  # answers were added or removed (which invalidates votes and the winner).
+  # One answer per current player. A creator's default winner is also valid
+  # while the roster is empty. Returns true when answers change.
   def reconcile_answers(game, game_prompt)
     player_ids = User.players.where(room: @room).pluck(:id)
     answers = Answer.where(game_prompt_id: game_prompt.id)
-    stale_ids = answers.where.not(user_id: player_ids).pluck(:id)
+    default_winner_id = if player_ids.empty?
+      creator_id = User.creator.where(room: @room).pick(:id)
+      answers.find_by(user_id: creator_id, game_id: game.id, text: Answer::DEFAULT_ANSWER, won: true)&.id if creator_id
+    end
+    stale_ids = answers.where.not(user_id: player_ids).pluck(:id) - [ default_winner_id ]
     if stale_ids.any?
-      Vote.where(game_prompt_id: game_prompt.id).delete_all
-      Answer.where(game_prompt_id: game_prompt.id).update_all(won: nil)
+      Vote.where(answer_id: stale_ids).delete_all
       Answer.where(id: stale_ids).delete_all
     end
 
@@ -232,6 +244,47 @@ class DevPhaseSimulatorService
     insert_answers(game, game_prompt, missing_ids)
 
     stale_ids.any? || missing_ids.any?
+  end
+
+  # The default answer belongs to the creator, not the player roster. Insert
+  # directly so AnswerSubmittedJob cannot advance a live phase or start a timer.
+  def ensure_default_winner(game, game_prompt)
+    return if User.players.where(room: @room).exists?
+    return if Answer.where(game_prompt_id: game_prompt.id).exists?
+    creator_id = User.creator.where(room: @room).pick(:id)
+    return unless creator_id
+
+    now = Time.current
+    Answer.insert_all!([ {
+      user_id: creator_id, game_prompt_id: game_prompt.id, game_id: game.id,
+      text: Answer::DEFAULT_ANSWER, won: true, created_at: now, updated_at: now
+    } ])
+  end
+
+  def reconcile_player_ballots(game, game_prompt, seed_missing:)
+    answers = Answer.where(game_prompt_id: game_prompt.id, game_id: game.id).to_a
+    player_ids = User.players.where(room: @room).pluck(:id).to_set
+    changed = false
+    Vote.by_players.where(game_prompt_id: game_prompt.id).to_a.group_by(&:user_id).each do |user_id, ballot|
+      next if player_ids.include?(user_id) && ballot.all? { |vote| vote.game_id == game.id } &&
+        ballot_complete?(user_id, ballot, answers)
+
+      Vote.where(id: ballot.map(&:id)).delete_all
+      changed = true
+    end
+    changed = seed_player_votes(game, game_prompt) || changed if seed_missing
+    changed
+  end
+
+  def reconcile_audience_ballots(game, game_prompt)
+    answer_ids = Answer.where(game_prompt_id: game_prompt.id, game_id: game.id).pluck(:id).to_set
+    audience_ids = User.audience.where(room: @room).pluck(:id).to_set
+    Vote.by_audience.where(game_prompt_id: game_prompt.id).to_a.group_by(&:user_id).each do |user_id, ballot|
+      valid = audience_ids.include?(user_id) && ballot.size.between?(1, Vote::MAX_AUDIENCE_KUDOS) &&
+        ballot.all? { |vote| vote.game_id == game.id && answer_ids.include?(vote.answer_id) && vote.rank.nil? }
+      Vote.where(id: ballot.map(&:id)).delete_all unless valid
+    end
+    seed_audience_votes(game, game_prompt)
   end
 
   # Inserted without callbacks: AnswerSubmittedJob would otherwise try to
@@ -253,48 +306,6 @@ class DevPhaseSimulatorService
     Answer.insert_all!(records)
   end
 
-  def reset_prompt_fixtures(game_prompt, keep_answers:)
-    Vote.where(game_prompt_id: game_prompt.id).delete_all
-    answers = Answer.where(game_prompt_id: game_prompt.id)
-    if keep_answers
-      answers.where(won: true).update_all(won: nil)
-    else
-      answers.delete_all
-    end
-  end
-
-  # True when every current player and audience member has a complete ballot
-  # for this round, nobody else does, and any saved winner is the one those
-  # ballots produce.
-  def round_results_consistent?(game, game_prompt)
-    answers = Answer.where(game_prompt_id: game_prompt.id, game_id: game.id).to_a
-    votes = Vote.where(game_prompt_id: game_prompt.id).to_a
-    return false if votes.any? { |v| v.game_id != game.id }
-
-    player_votes, audience_votes = votes.partition(&:player?)
-    return false unless player_ballots_complete?(answers, player_votes)
-
-    audience_ids = User.audience.where(room: @room).pluck(:id).to_set
-    audience_counts = audience_votes.group_by(&:user_id).transform_values(&:size)
-    expected_audience = answers.any? ? audience_ids : Set.new
-    return false unless audience_counts.keys.to_set == expected_audience
-    return false unless audience_counts.values.all? { |n| n.between?(1, Vote::MAX_AUDIENCE_KUDOS) }
-
-    winners = answers.select(&:won)
-    return true if winners.empty?
-
-    expected = RoundRanking.rank_answers(answers, RoundRanking.points_by_answer(player_votes)).first
-    winners.size == 1 && winners.first == expected
-  end
-
-  def player_ballots_complete?(answers, player_votes)
-    by_user = player_votes.group_by(&:user_id)
-    User.players.where(room: @room).pluck(:id).each do |player_id|
-      return false unless ballot_complete?(player_id, by_user.delete(player_id) || [], answers)
-    end
-    by_user.empty?
-  end
-
   # A player's ballot covers as many ranks as the room allows (one vote for
   # vote_once), only for other players' answers in this round.
   def ballot_complete?(player_id, ballot, answers)
@@ -302,6 +313,7 @@ class DevPhaseSimulatorService
     expected = [ eligible_ids.size, @room.ranked_voting? ? @room.max_ranks : 1 ].min
     return false unless ballot.size == expected
     return false unless ballot.all? { |v| eligible_ids.include?(v.answer_id) }
+    return false unless ballot.map(&:answer_id).uniq.size == ballot.size
 
     ranks = ballot.map(&:rank)
     @room.ranked_voting? ? ranks.sort == (1..expected).to_a : ranks.all?(&:nil?)
@@ -309,7 +321,7 @@ class DevPhaseSimulatorService
 
   def seed_player_votes(game, game_prompt)
     answers = Answer.where(game_prompt_id: game_prompt.id, game_id: game.id).to_a
-    return if answers.empty?
+    return false if answers.empty?
 
     voted_user_ids = Vote.by_players.where(game_prompt_id: game_prompt.id).pluck(:user_id).to_set
     now = Time.current
@@ -330,6 +342,7 @@ class DevPhaseSimulatorService
     end
 
     Vote.insert_all!(records) if records.any?
+    records.any?
   end
 
   def seed_audience_votes(game, game_prompt)
@@ -444,8 +457,12 @@ class DevPhaseSimulatorService
   def destroy_users_and_related(user_scope)
     user_ids = user_scope.pluck(:id)
     return if user_ids.empty?
-    answer_ids = Answer.where(user_id: user_ids).pluck(:id)
-    Vote.where(user_id: user_ids).or(Vote.where(answer_id: answer_ids)).delete_all
+    answers = Answer.where(user_id: user_ids)
+    answer_ids = answers.pluck(:id)
+    @removed_answer_prompt_ids.merge(answers.pluck(:game_prompt_id))
+    votes = Vote.where(user_id: user_ids).or(Vote.where(answer_id: answer_ids))
+    @removed_player_vote_prompt_ids.merge(votes.by_players.pluck(:game_prompt_id))
+    votes.delete_all
     Answer.where(id: answer_ids).delete_all
     User.where(id: user_ids).destroy_all
   end

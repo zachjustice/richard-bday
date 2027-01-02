@@ -795,4 +795,124 @@ class DevPhaseSimulatorServiceTest < ActiveSupport::TestCase
       assert_equal status, @room.status
     end
   end
+  test "Voting clears incomplete ranked ballots after trimming a player" do
+    StoryPrompt.create!(story: @story, blank: @blank, prompt: @prompt)
+    @room.update!(status: RoomStatus::WaitingRoom, current_game: nil, voting_style: "ranked_top_3")
+
+    simulate(RoomStatus::Voting, players: 4)
+    game_prompt = @room.reload.current_game.current_game_prompt
+    answers = Answer.where(game_prompt_id: game_prompt.id).to_a
+    answers.each do |voter_answer|
+      answers.reject { |answer| answer.user_id == voter_answer.user_id }.each_with_index do |answer, index|
+        Vote.create!(user_id: voter_answer.user_id, answer: answer, game: @room.current_game,
+          game_prompt: game_prompt, rank: index + 1, vote_type: "player")
+      end
+    end
+
+    simulate(RoomStatus::Voting, players: 3)
+
+    remaining = User.players.where(room: @room).to_a
+    assert_equal 3, remaining.size
+    assert_equal 0, Vote.by_players.where(game_prompt_id: game_prompt.id).count,
+      "each remaining player must be able to submit a new complete ballot"
+    assert_equal [ UserStatus::Voting ], remaining.map(&:status).uniq
+    remaining.each do |player|
+      Answer.where(game_prompt_id: game_prompt.id).where.not(user_id: player.id).order(:id).each_with_index do |answer, index|
+        Vote.create!(user: player, answer: answer, game: @room.current_game,
+          game_prompt: game_prompt, rank: index + 1, vote_type: "player")
+      end
+      assert_equal [ 1, 2 ], Vote.by_players.where(game_prompt_id: game_prompt.id, user_id: player.id).order(:rank).pluck(:rank)
+    end
+  end
+
+  test "Results recalculates the winner after trimming a player with a valid ballot" do
+    StoryPrompt.create!(story: @story, blank: @blank, prompt: @prompt)
+    @room.update!(status: RoomStatus::WaitingRoom, current_game: nil, voting_style: "vote_once")
+
+    simulate(RoomStatus::Results, players: 3, audience: 0)
+    game_prompt = @room.reload.current_game.current_game_prompt
+    answers = Answer.where(game_prompt_id: game_prompt.id).order(:id).to_a
+    Vote.where(game_prompt_id: game_prompt.id).delete_all
+    Answer.where(game_prompt_id: game_prompt.id).update_all(won: nil)
+    now = Time.current
+    votes = [ [ answers[0], answers[2] ], [ answers[1], answers[2] ], [ answers[2], answers[1] ] ].map do |voter, target|
+      { user_id: voter.user_id, answer_id: target.id, game_id: @room.current_game_id,
+        game_prompt_id: game_prompt.id, vote_type: "player", created_at: now, updated_at: now }
+    end
+    Vote.insert_all!(votes)
+    SelectWinnerService.new(game_prompt, @room).call
+    assert_equal answers[2].id, Answer.find_by!(game_prompt_id: game_prompt.id, won: true).id
+    surviving_vote_ids = Vote.by_players.where(game_prompt_id: game_prompt.id, user_id: answers.drop(1).map(&:user_id)).order(:id).pluck(:id)
+
+    simulate(RoomStatus::Results, players: 2, audience: 0)
+
+    assert_equal surviving_vote_ids, Vote.by_players.where(game_prompt_id: game_prompt.id).order(:id).pluck(:id)
+    assert_equal answers[1].id, Answer.find_by!(game_prompt_id: game_prompt.id, won: true).id
+  end
+
+  test "Results preserves submitted player ballots when an audience member joins" do
+    StoryPrompt.create!(story: @story, blank: @blank, prompt: @prompt)
+    @room.update!(status: RoomStatus::WaitingRoom, current_game: nil, voting_style: "vote_once")
+
+    simulate(RoomStatus::Voting, players: 3)
+    game_prompt = @room.reload.current_game.current_game_prompt
+    player = User.players.where(room: @room).order(:id).first
+    answer = Answer.where(game_prompt_id: game_prompt.id).where.not(user_id: player.id).order(:id).last
+    submitted = Vote.create!(user: player, answer: answer, game: @room.current_game,
+      game_prompt: game_prompt, vote_type: "player")
+    simulate(RoomStatus::Results, players: 3, audience: 1)
+    player_vote_ids = Vote.by_players.where(game_prompt_id: game_prompt.id).order(:id).pluck(:id)
+    winner_id = Answer.find_by!(game_prompt_id: game_prompt.id, won: true).id
+
+    simulate(RoomStatus::Results, players: 3, audience: 2)
+
+    assert_includes Vote.by_players.where(game_prompt_id: game_prompt.id).pluck(:id), submitted.id
+    assert_equal player_vote_ids, Vote.by_players.where(game_prompt_id: game_prompt.id).order(:id).pluck(:id)
+    assert_equal winner_id, Answer.find_by!(game_prompt_id: game_prompt.id, won: true).id
+    assert_equal 2, Vote.by_audience.where(game_prompt_id: game_prompt.id).distinct.count(:user_id)
+  end
+
+  test "Results preserves submitted ballots when advancing a partly voted round" do
+    StoryPrompt.create!(story: @story, blank: @blank, prompt: @prompt)
+    @room.update!(status: RoomStatus::WaitingRoom, current_game: nil, voting_style: "ranked_top_3")
+
+    simulate(RoomStatus::Voting, players: 4)
+    game_prompt = @room.reload.current_game.current_game_prompt
+    player = User.players.where(room: @room).order(:id).first
+    submitted_ids = Answer.where(game_prompt_id: game_prompt.id).where.not(user_id: player.id).order(:id).map.with_index do |answer, index|
+      Vote.create!(user: player, answer: answer, game: @room.current_game,
+        game_prompt: game_prompt, rank: index + 1, vote_type: "player").id
+    end
+
+    simulate(RoomStatus::Results, players: 4, audience: 1)
+
+    assert_equal submitted_ids, Vote.by_players.where(game_prompt_id: game_prompt.id, user_id: player.id).order(:rank).pluck(:id)
+    assert_round_consistent(game_prompt)
+  end
+
+  [ RoomStatus::Results, RoomStatus::FinalResults ].each do |status|
+    test "#{status} keeps a callback-free default winner with no players" do
+      setup_multi_prompt_story(num_blanks: 2)
+      creator = User.create!(room: @room, name: "Creator", role: User::CREATOR)
+      @room.update!(status: RoomStatus::WaitingRoom, current_game: nil)
+      live_jobs = [ AnswerSubmittedJob, AnsweringTimesUpJob, VotingTimesUpJob, VoteSubmittedJob ]
+
+      assert_no_enqueued_jobs only: live_jobs do
+        simulate(status, players: 0, audience: 0)
+      end
+      game_id = @room.reload.current_game_id
+      first = snapshot(game_id)
+      game_prompts = status == RoomStatus::Results ? [ @room.current_game.current_game_prompt ] : GamePrompt.where(game_id: game_id)
+      game_prompts.each do |game_prompt|
+        answer = Answer.find_by!(game_prompt_id: game_prompt.id, won: true)
+        assert_equal creator.id, answer.user_id
+        assert_equal Answer::DEFAULT_ANSWER, answer.text
+      end
+
+      assert_no_enqueued_jobs only: live_jobs do
+        simulate(status, players: 0, audience: 0)
+      end
+      assert_equal first, snapshot(game_id)
+    end
+  end
 end
