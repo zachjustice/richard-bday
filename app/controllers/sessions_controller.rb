@@ -1,5 +1,5 @@
 class SessionsController < ApplicationController
-  allow_unauthenticated_access only: %i[ new create resume lookup ]
+  allow_unauthenticated_access only: %i[ new create resume lookup destroy ]
   rate_limit to: 10, within: 3.minutes, only: [ :create, :new ], with: -> { redirect_to new_session_url, alert: "Try again later." }
 
   def new
@@ -89,6 +89,9 @@ class SessionsController < ApplicationController
   end
 
   def destroy
+    # Logout is reachable without a live session so a stale or orphaned cookie
+    # is still cleared; resume first so the ActionCable connection is dropped.
+    resume_session
     terminate_session
     redirect_to new_session_path
   end

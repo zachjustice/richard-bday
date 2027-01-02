@@ -102,6 +102,9 @@ module Authentication
     end
 
     def start_new_session_for(user)
+      # A browser holds one player session at a time. Retire the session this
+      # cookie pointed at (e.g. when switching rooms) so it cannot linger.
+      retire_player_session_from_cookie
       user.sessions.create!(user_agent: request.user_agent, ip_address: request.remote_ip).tap do |sess|
         Current.session = sess
         cookies.signed.permanent[:player_session_id] = { value: sess.id, httponly: true, same_site: :lax }
@@ -111,8 +114,22 @@ module Authentication
     def terminate_session
       ActionCable.server.disconnect(current_user: @current_user) if @current_user
       @current_user = nil
-      Current.session&.destroy
+      retire_player_session_from_cookie
+    end
+
+    # Destroys the player session named by this request's cookie (and any
+    # session already loaded into Current) and clears the cookie. Works on a
+    # fresh request without relying on an earlier resume_session call, and
+    # never touches the editor session.
+    def retire_player_session_from_cookie
+      [ Current.session, player_session_from_cookie ].compact.uniq.each(&:destroy)
+      Current.session = nil
       cookies.delete(:player_session_id)
+    end
+
+    def player_session_from_cookie
+      session_id = cookies.signed[:player_session_id]
+      Session.find_by(id: session_id) if session_id
     end
 
     # ============ Editor Authentication ============
@@ -149,6 +166,7 @@ module Authentication
     end
 
     def start_new_editor_session_for(editor)
+      retire_editor_session_from_cookie
       editor.editor_sessions.create!(user_agent: request.user_agent, ip_address: request.remote_ip).tap do |sess|
         Current.editor_session = sess
         cookies.signed.permanent[:editor_session_id] = { value: sess.id, httponly: true, same_site: :lax }
@@ -157,7 +175,20 @@ module Authentication
 
     def terminate_editor_session
       @current_editor = nil
-      Current.editor_session&.destroy
+      retire_editor_session_from_cookie
+    end
+
+    # Editor counterpart of retire_player_session_from_cookie. Logout routes
+    # do not run require_editor_auth, so Current.editor_session is usually
+    # unset here; look the record up from the cookie instead.
+    def retire_editor_session_from_cookie
+      [ Current.editor_session, editor_session_from_cookie ].compact.uniq.each(&:destroy)
+      Current.editor_session = nil
       cookies.delete(:editor_session_id)
+    end
+
+    def editor_session_from_cookie
+      session_id = cookies.signed[:editor_session_id]
+      EditorSession.find_by(id: session_id) if session_id
     end
 end
