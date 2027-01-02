@@ -1,4 +1,5 @@
 import { Controller } from "@hotwired/stimulus"
+import { stepIndex, optionAt } from "lib/list_navigation"
 
 export default class extends Controller {
   static targets = ["container", "pills", "input", "dropdown", "options"]
@@ -22,8 +23,12 @@ export default class extends Controller {
     this.filterOptions('')
   }
 
+  normalizeQuery(value) {
+    return (value || '').toLowerCase().trim()
+  }
+
   onInput(event) {
-    const query = event.target.value.toLowerCase().trim()
+    const query = this.normalizeQuery(event.target.value)
     this.filterOptions(query)
     this.showDropdown()
   }
@@ -33,21 +38,25 @@ export default class extends Controller {
 
     switch(event.key) {
       case 'ArrowDown':
+      case 'ArrowUp': {
         event.preventDefault()
-        this.highlightedIndex = Math.min(this.highlightedIndex + 1, options.length - 1)
-        this.updateHighlight(options)
-        break
-      case 'ArrowUp':
-        event.preventDefault()
-        this.highlightedIndex = Math.max(this.highlightedIndex - 1, 0)
-        this.updateHighlight(options)
-        break
-      case 'Enter':
-        event.preventDefault()
-        if (this.highlightedIndex >= 0 && options[this.highlightedIndex]) {
-          this.selectOption({ currentTarget: options[this.highlightedIndex] })
+        if (this.dropdownTarget.classList.contains('hidden')) {
+          this.showDropdown()
+          this.filterOptions(this.normalizeQuery(this.inputTarget.value))
+          break
         }
+        const delta = event.key === 'ArrowDown' ? 1 : -1
+        this.highlightedIndex = stepIndex(this.highlightedIndex, delta, options.length)
+        this.updateHighlight(options)
         break
+      }
+      case 'Enter': {
+        event.preventDefault()
+        if (this.dropdownTarget.classList.contains('hidden')) break
+        const option = optionAt(options, this.highlightedIndex)
+        if (option) this.selectOption({ currentTarget: option })
+        break
+      }
       case 'Escape':
         this.hideDropdown()
         this.inputTarget.blur()
@@ -97,10 +106,10 @@ export default class extends Controller {
   }
 
   selectOption(event) {
-    const id = parseInt(event.currentTarget.dataset.id)
+    const id = parseInt(event.currentTarget?.dataset?.id)
     const name = event.currentTarget.dataset.name
 
-    if (this.selectedIds.has(id)) return
+    if (Number.isNaN(id) || this.selectedIds.has(id)) return
 
     this.selectedIds.add(id)
     this.addPill(id, name)
@@ -142,7 +151,7 @@ export default class extends Controller {
       pill.classList.add('animate-shrink')
       setTimeout(() => pill.remove(), 150)
     }
-    this.filterOptions(this.inputTarget.value)
+    this.filterOptions(this.normalizeQuery(this.inputTarget.value))
   }
 
   showDropdown() {
