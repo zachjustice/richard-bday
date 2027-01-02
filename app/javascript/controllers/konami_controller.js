@@ -212,8 +212,10 @@ export default class extends Controller {
     this.fireworkFrame = requestAnimationFrame(tick)
   }
 
+  // Fade the overlay out, then tear down every effect. Repeated clicks or the
+  // auto-dismiss firing during the fade schedule only one cleanup.
   dismiss() {
-    if (!this.overlay) return
+    if (!this.overlay || this.dismissTimer) return
 
     if (this.autoDismissTimer) {
       clearTimeout(this.autoDismissTimer)
@@ -221,10 +223,16 @@ export default class extends Controller {
     }
 
     this.overlay.classList.add("konami-overlay--dismissing")
-    setTimeout(() => this.cleanup(), 400)
+    this.dismissTimer = setTimeout(() => this.cleanup(), 400)
   }
 
+  // Remove the overlay and stop all effects. Clearing the fade timer keeps a
+  // stale dismissal from removing an overlay activated after a reconnect.
   cleanup() {
+    if (this.dismissTimer) {
+      clearTimeout(this.dismissTimer)
+      this.dismissTimer = null
+    }
     if (this.autoDismissTimer) {
       clearTimeout(this.autoDismissTimer)
       this.autoDismissTimer = null
