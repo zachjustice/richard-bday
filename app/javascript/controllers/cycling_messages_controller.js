@@ -16,6 +16,10 @@ export default class extends Controller {
   }
 
   startCycling() {
+    this.stopCycling()
+    // Nothing to rotate with fewer than two messages.
+    if (this.messageTargets.length < 2) return
+
     this.timer = setInterval(() => {
       this.showNext()
     }, this.intervalValue)
@@ -25,11 +29,19 @@ export default class extends Controller {
     if (this.timer) {
       clearInterval(this.timer)
     }
+    this.timer = null
   }
 
   showNext() {
-    this.messageTargets[this.currentIndex].classList.remove("active")
-    this.currentIndex = (this.currentIndex + 1) % this.messageTargets.length
-    this.messageTargets[this.currentIndex].classList.add("active")
+    const messages = this.messageTargets
+    if (messages.length < 2) {
+      this.stopCycling()
+      messages[0]?.classList.add("active")
+      return
+    }
+
+    messages[this.currentIndex % messages.length]?.classList.remove("active")
+    this.currentIndex = (this.currentIndex + 1) % messages.length
+    messages[this.currentIndex].classList.add("active")
   }
 }
